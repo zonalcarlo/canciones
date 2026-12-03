@@ -3,24 +3,27 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Zonal Song v1.1</title>
+<title>Zonal Song v1.2</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Oswald:wght@500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
 <style>
+  /* v1.2: colores y letras del Centro de Control (negro, naranja, ámbar, verde, morado) */
   :root {
-    --fondo: #1b1630;
-    --superficie: #252040;
-    --superficie-2: #2f2950;
-    --borde: #3d3566;
-    --texto: #ece6f6;
-    --tenue: #a99fc4;
-    --tu: #e8b04a;
-    --chat: #b48cff;
-    --relleno: #58c4a8;
-    --peligro: #ff6b7a;
-    --titulo: "Fraunces", Georgia, "Times New Roman", serif;
-    --ui: "Figtree", "Segoe UI", system-ui, sans-serif;
+    --fondo: #06030a;
+    --superficie: #110812;
+    --superficie-2: #1b0d14;
+    --borde: #3a1d10;
+    --texto: #f6ece2;
+    --tenue: #b49c8a;
+    --tu: #ffb000;
+    --chat: #b57bff;
+    --relleno: #39ff6a;
+    --peligro: #ff2e3b;
+    --naranja: #ff7a00;
+    --titulo: "Oswald", "Arial Narrow", sans-serif;
+    --ui: "Barlow Semi Condensed", "Arial Narrow", Arial, sans-serif;
+    --mono: "Share Tech Mono", Consolas, monospace;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
@@ -178,12 +181,67 @@
     #cola, .lista-lateral, #letras { max-height: 60vh; }
   }
 
+
+  /* ---------- v1.2: tema Centro de Control ---------- */
+  body:not(.overlay) {
+    font: 500 16px/1.4 var(--ui);
+    background:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='48.5' viewBox='0 0 28 48.5'%3E%3Cpath d='M14 0l14 8.1v16.2L14 32.3 0 24.3V8.1z M14 32.3v16.2' fill='none' stroke='%23ff7a00' stroke-opacity='.07' stroke-width='1'/%3E%3C/svg%3E"),
+      radial-gradient(circle at 10% 0%, rgba(155, 77, 255, .18), transparent 40%),
+      radial-gradient(circle at 100% 100%, rgba(57, 255, 106, .10), transparent 45%),
+      var(--fondo);
+  }
+  button {
+    border-radius: 0; border-color: rgba(255, 122, 0, .55); background: rgba(255, 122, 0, .1);
+    font-weight: 600; clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%); padding: 7px 14px;
+  }
+  button:hover { border-color: var(--naranja); background: rgba(255, 122, 0, .22); }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline-color: var(--relleno); }
+  button.principal { background: var(--naranja); border-color: var(--naranja); color: #140600; }
+  button.principal:hover { background: var(--tu); }
+  button.mini { padding: 4px 9px; }
+  button:disabled { opacity: .45; cursor: default; }
+  input[type="text"], input[type="search"], select, .orden select, #letraResultados {
+    border-radius: 0 !important; background: #000 !important; border: 1px solid #4a2a18 !important; font-weight: 600;
+  }
+  .barra { border-bottom: 2px solid var(--naranja); background: linear-gradient(90deg, rgba(255, 122, 0, .16), transparent 60%); padding: 10px 20px; }
+  .barra h1 { font: 700 24px var(--titulo); color: var(--tu); letter-spacing: .03em; text-shadow: 0 0 12px rgba(255, 122, 0, .6); }
+  .barra h1 small { margin-left: 6px; font: 400 13px var(--mono); color: var(--relleno); text-shadow: 0 0 6px rgba(57, 255, 106, .7); }
+  .estado { font: 13px var(--mono); padding: 3px 9px; background: #000; border: 1px solid #3c2a22; }
+  .punto.ok { box-shadow: 0 0 6px var(--relleno); }
+  .punto.error { box-shadow: 0 0 6px var(--peligro); }
+  .ventana {
+    border-radius: 0; background: linear-gradient(180deg, rgba(255, 122, 0, .06), transparent 120px), var(--superficie);
+    clip-path: polygon(14px 0, 100% 0, 100% 100%, 0 100%, 0 14px); box-shadow: none;
+  }
+  .ventana-barra { background: rgba(0, 0, 0, .45); font: 600 15px var(--titulo); letter-spacing: .05em; text-transform: uppercase; color: var(--tu); padding-left: 18px; }
+  .ventana-barra::before { color: var(--naranja); opacity: .6; }
+  .ventana-barra .nota, .leyenda { text-transform: none; letter-spacing: 0; font-family: var(--ui); }
+  .sonando .marco { border-radius: 0; border: 1px solid #3a2418; }
+  .sonando .cancion { font: 700 23px/1.15 var(--titulo); letter-spacing: .01em; }
+  .progreso { border-radius: 0; background: #000; }
+  .progreso div { background: linear-gradient(90deg, var(--naranja), var(--tu)); box-shadow: 0 0 8px rgba(255, 122, 0, .7); }
+  .controles input[type="range"] { accent-color: var(--naranja); }
+  .item { border-radius: 0; background: rgba(0, 0, 0, .35); }
+  .item .pos { font-family: var(--mono); }
+  .item.relleno { background: transparent; border-color: #2a160e; }
+  .gusta, .usuario { border-bottom-color: #2a160e; }
+  .res { border-radius: 0; background: rgba(0, 0, 0, .35); }
+  .res img { border-radius: 0; }
+  .resultados h4 { font-family: var(--titulo); color: var(--naranja); }
+  .pestanas button[aria-selected="true"] { background: var(--naranja); border-color: var(--naranja); color: #140600; }
+  .interruptor { border-radius: 0; background: #000; }
+  .aviso { border-radius: 0; background: var(--superficie); border-color: var(--borde); border-left-color: var(--relleno); }
+  .aviso.error { border-left-color: var(--peligro); }
+  #letras.sincronizada p.activa { color: var(--tu); text-shadow: 0 0 10px rgba(255, 122, 0, .45); }
+  .vacio { font-weight: 500; }
+
   /* ---------- Overlay ---------- */
   body.overlay { background: var(--fondo); overflow: hidden; }
   .ov { padding: 22px; display: flex; flex-direction: column; gap: 14px; height: 100%; }
   .ov-actual { border-left: 6px solid var(--c, var(--relleno)); padding-left: 16px; }
   .ov-actual .etiqueta { font-size: 15px; color: var(--tenue); }
-  .ov-actual .cancion { font: 700 32px/1.15 var(--titulo); margin: 4px 0; overflow-wrap: anywhere; }
+  .ov-actual .cancion { font: 700 34px/1.15 var(--titulo); margin: 4px 0; overflow-wrap: anywhere; }
   .ov-actual .quien { font-size: 18px; color: var(--c, var(--tenue)); font-weight: 600; }
   .ov .progreso { height: 6px; }
   .ov ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -261,7 +319,7 @@ function iniciarPanel() {
   // ---------- Estructura ----------
   document.getElementById("app").innerHTML = `
     <header class="barra">
-      <h1>Zonal Song</h1>
+      <h1>ZONAL · SONG <small>v1.2</small></h1>
       <span class="estado"><span class="punto" id="puntoGoogle"></span><span id="txtGoogle">Me gusta sin cargar</span></span>
       <span class="estado"><span class="punto" id="puntoChat"></span><span id="txtChat">Chat sin conectar</span></span>
       <span class="estado"><span class="punto" id="puntoPublica"></span><span id="txtPublica">Lista pública sin conectar</span></span>

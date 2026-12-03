@@ -3,22 +3,25 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Zonal Song: lista de canciones</title>
+<title>Zonal Song: lista de canciones v1.1</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Oswald:wght@500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
 <style>
+  /* v1.1: colores y letras del Centro de Control */
   :root {
-    --fondo: #1b1630;
-    --superficie: #252040;
-    --borde: #3d3566;
-    --texto: #ece6f6;
-    --tenue: #a99fc4;
-    --tu: #e8b04a;
-    --chat: #b48cff;
-    --relleno: #58c4a8;
-    --titulo: "Fraunces", Georgia, "Times New Roman", serif;
-    --ui: "Figtree", "Segoe UI", system-ui, sans-serif;
+    --fondo: #06030a;
+    --superficie: #110812;
+    --borde: #3a1d10;
+    --texto: #f6ece2;
+    --tenue: #b49c8a;
+    --tu: #ffb000;
+    --chat: #b57bff;
+    --relleno: #39ff6a;
+    --naranja: #ff7a00;
+    --titulo: "Oswald", "Arial Narrow", sans-serif;
+    --ui: "Barlow Semi Condensed", "Arial Narrow", Arial, sans-serif;
+    --mono: "Share Tech Mono", Consolas, monospace;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--fondo); color: var(--texto); font: 16px/1.45 var(--ui); }
@@ -49,12 +52,36 @@
   .pedir code { background: var(--superficie); color: var(--chat); padding: 2px 7px; border-radius: 6px; font-size: 15px; }
   .pedir .cerradas { color: var(--tu); }
   .vacio { color: var(--tenue); padding: 20px 0; }
+
+  /* v1.1: tema Centro de Control */
+  body {
+    font-weight: 500; min-height: 100vh;
+    background:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='48.5' viewBox='0 0 28 48.5'%3E%3Cpath d='M14 0l14 8.1v16.2L14 32.3 0 24.3V8.1z M14 32.3v16.2' fill='none' stroke='%23ff7a00' stroke-opacity='.07' stroke-width='1'/%3E%3C/svg%3E"),
+      radial-gradient(circle at 10% 0%, rgba(155, 77, 255, .18), transparent 40%),
+      radial-gradient(circle at 100% 100%, rgba(57, 255, 106, .10), transparent 45%),
+      var(--fondo);
+  }
+  header { align-items: center; padding-bottom: 12px; border-bottom: 2px solid var(--naranja); }
+  h1 { color: var(--tu); letter-spacing: .03em; text-shadow: 0 0 12px rgba(255, 122, 0, .6); }
+  .vivo { font-family: var(--mono); background: #000; border: 1px solid #3c2a22; padding: 3px 9px; }
+  .vivo.activo { color: var(--relleno); border-color: rgba(57, 255, 106, .5); }
+  .vivo.activo i { box-shadow: 0 0 6px var(--relleno); }
+  .ahora { border-radius: 0; background: linear-gradient(180deg, rgba(255, 122, 0, .08), transparent 70%), var(--superficie);
+    clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px); }
+  .ahora .etiqueta { font: 13px var(--mono); text-transform: uppercase; letter-spacing: .06em; }
+  .ahora .cancion { font-size: 28px; letter-spacing: .01em; }
+  h2 { font: 600 17px var(--titulo); color: var(--tu); text-transform: uppercase; letter-spacing: .06em; }
+  li { border-bottom-color: #2a160e; }
+  li .n { font-family: var(--mono); }
+  .pedir { border-radius: 0; border-color: rgba(255, 122, 0, .5); background: rgba(0, 0, 0, .35); }
+  .pedir code { border-radius: 0; background: #000; color: var(--relleno); font-family: var(--mono); }
 </style>
 </head>
 <body>
 <main>
   <header>
-    <h1>Zonal Song</h1>
+    <h1>ZONAL · SONG</h1>
     <span class="vivo" id="vivo"><i></i><span id="vivoTxt">Conectando…</span></span>
   </header>
   <section class="ahora" id="ahora">
