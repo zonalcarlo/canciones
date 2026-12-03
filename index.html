@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Zonal Song</title>
+<title>Zonal Song v1.1</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -99,6 +99,17 @@
   button.gustado { color: var(--peligro); border-color: var(--peligro); cursor: default; }
   button.corazon { font-size: 15px; line-height: 1; }
   .agregar .fila button { flex: 1; }
+  /* v1.1: resultados del buscador */
+  .resultados:empty { display: none; }
+  .resultados { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+  .resultados h4 { margin: 6px 0 2px; font-size: 12px; font-weight: 600; color: var(--tenue); text-transform: uppercase; letter-spacing: .04em; }
+  .res { display: grid; grid-template-columns: 64px 1fr auto; gap: 8px; align-items: center; padding: 4px; border-radius: 8px; background: var(--superficie-2); }
+  .res img { width: 64px; height: 36px; object-fit: cover; border-radius: 4px; background: #000; }
+  .res .t { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .res .s { font-size: 12px; color: var(--tenue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .res .acciones { display: flex; gap: 4px; }
+  .res.gustada .t::before { content: "♥ "; color: var(--peligro); }
+  button.buscar-yt { width: 100%; }
 
   .leyenda { display: flex; gap: 12px; font-size: 12px; font-weight: 400; color: var(--tenue); margin-left: auto; }
   .leyenda span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; background: var(--c); }
@@ -224,9 +235,13 @@ if (ES_OVERLAY) iniciarOverlay(); else iniciarPanel();
 function iniciarPanel() {
   // ---------- Estado ----------
   let estado = { actual: null, cola: [], bloqueados: [], usuarios: {}, abiertas: true };
+  // v1.1: la lista se guarda en el navegador (localStorage) y sobrevive a cerrar la pestaña; se recupera si tiene menos de 12 horas
+  const VIGENCIA_LISTA = 12 * 3600 * 1000;
   try {
-    const guardado = JSON.parse(sessionStorage.getItem("zonalSong") || "null");
-    if (guardado && guardado.cola) { estado = Object.assign(estado, guardado); setTimeout(() => aviso("Recuperé la lista de esta sesión."), 300); }
+    const disco = JSON.parse(localStorage.getItem("zonalSong") || "null");
+    let guardado = disco && disco.estado && Date.now() - disco.t < VIGENCIA_LISTA ? disco.estado : null;
+    if (!guardado) guardado = JSON.parse(sessionStorage.getItem("zonalSong") || "null"); // versión 1.0
+    if (guardado && guardado.cola) { estado = Object.assign(estado, guardado); setTimeout(() => aviso("Recuperé tu lista anterior."), 300); }
   } catch {}
 
   let meGusta = [], bolsa = [], bolsaIdx = 0, fuenteMeGusta = "";
@@ -273,7 +288,8 @@ function iniciarPanel() {
       <section class="ventana" data-ventana="agregar">
         <div class="ventana-barra">Agregar una canción tuya</div>
         <div class="ventana-cuerpo agregar">
-          <input type="text" id="ligaManual" placeholder="Liga de YouTube o nombre de la canción">
+          <input type="search" id="ligaManual" placeholder="Busca (tus Me gusta y YouTube) o pega una liga" autocomplete="off">
+          <div class="resultados" id="resultados"></div>
           <div class="fila">
             <button id="btnManualYa">Poner ya</button>
             <button id="btnManualSig">Siguiente</button>
@@ -366,7 +382,7 @@ function iniciarPanel() {
 
   // ---------- Guardar, dibujar y avisar al overlay ----------
   function guardar() {
-    try { sessionStorage.setItem("zonalSong", JSON.stringify(estado)); } catch {}
+    try { localStorage.setItem("zonalSong", JSON.stringify({ t: Date.now(), estado })); } catch {} // v1.1: antes sessionStorage
     dibujar();
     emitir();
     publicar();
@@ -415,11 +431,94 @@ function iniciarPanel() {
     return d;
   }
 
-  // Busca en YouTube por nombre y regresa el ID del primer video que se pueda reproducir aquí
+  // ---------- v1.1: buscador nuevo ----------
+  // Texto "normalizado": minúsculas, sin acentos ni signos (así "canción" = "Cancion")
+  const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const conPalabra = (texto, w) => (" " + texto + " ").includes(" " + w + " ");
+  const fmtDur = (s) => (s ? Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") : "");
+
+  // Busca en tus Me gusta: todas las palabras deben estar (en cualquier orden); las mejores primero
+  function buscarLocal(q) {
+    const palabras = norm(q).split(" ").filter(Boolean);
+    if (!palabras.length) return meGusta.slice();
+    const frase = palabras.join(" ");
+    const res = [];
+    for (const c of meGusta) {
+      const todo = c._n || (c._n = norm(c.titulo + " " + c.canal));
+      if (!palabras.every((p) => todo.includes(p))) continue;
+      const tit = c._t || (c._t = norm(c.titulo));
+      let puntos = tit.startsWith(frase) ? 10 : tit.includes(frase) ? 5 : 0;
+      for (const p of palabras) if ((" " + todo).includes(" " + p)) puntos += 2;
+      res.push([puntos, c]);
+    }
+    return res.sort((a, b) => b[0] - a[0]).map((x) => x[1]);
+  }
+  // ¿La canción de tus Me gusta es claramente la que piden? (al menos la mitad de las palabras en el título)
+  function coincideFuerte(c, q) {
+    const palabras = norm(q).split(" ").filter(Boolean);
+    const tit = c._t || (c._t = norm(c.titulo));
+    return palabras.length >= 2 && palabras.filter((p) => tit.includes(p)).length * 2 >= palabras.length;
+  }
+
+  // Busca en YouTube y regresa hasta 8 resultados con duración. Guarda la respuesta 7 días (cada búsqueda gasta 100 de la cuota diaria).
+  async function buscarEnYouTube(q) {
+    const clave = norm(q);
+    let memoria = {};
+    try { memoria = JSON.parse(localStorage.getItem("zonalSongBusquedas") || "{}"); } catch {}
+    const m = memoria[clave];
+    if (m && Date.now() - m.t < 7 * 86400000) return m.r;
+    const d = await yt("search", { part: "snippet", type: "video", maxResults: 8, videoEmbeddable: "true", q });
+    const ids = (d.items || []).map((x) => x.id && x.id.videoId).filter(Boolean);
+    let r = [];
+    if (ids.length) {
+      const v = await yt("videos", { part: "snippet,contentDetails,status", id: ids.join(",") });
+      const porId = new Map((v.items || []).map((x) => [x.id, x]));
+      r = ids.map((id, rango) => {
+        const x = porId.get(id);
+        if (!x || (x.status && x.status.embeddable === false)) return null;
+        return {
+          videoId: id, titulo: x.snippet.title, canal: x.snippet.channelTitle || "",
+          duracion: isoASegundos(x.contentDetails.duration), rango,
+          envivo: !!x.snippet.liveBroadcastContent && x.snippet.liveBroadcastContent !== "none",
+        };
+      }).filter(Boolean);
+    }
+    memoria[clave] = { t: Date.now(), r };
+    const claves = Object.keys(memoria);
+    if (claves.length > 200) claves.sort((a, b) => memoria[a].t - memoria[b].t).slice(0, claves.length - 200).forEach((k) => delete memoria[k]);
+    try { localStorage.setItem("zonalSongBusquedas", JSON.stringify(memoria)); } catch {}
+    return r;
+  }
+
+  // Escoge el mejor resultado para una petición: prefiere la versión oficial y evita covers, karaoke, en vivo, etc. (si no los pidieron)
+  function elegirMejor(items, q) {
+    const nq = norm(q), palabras = nq.split(" ").filter(Boolean);
+    const raras = ["cover", "karaoke", "8d", "slowed", "nightcore", "1 hora", "1 hour", "loop", "sped up", "reverb", "instrumental", "remix"];
+    let mejor = null, top = -Infinity;
+    for (const it of items) {
+      if (it.envivo) continue;
+      const t = norm(it.titulo), ch = it.canal || "";
+      let p = -(it.rango || 0) * 1.5;
+      if (/ - Topic$/.test(ch) || /vevo$/i.test(ch)) p += 4;
+      if (conPalabra(t, "official") || conPalabra(t, "oficial")) p += 2;
+      p += palabras.filter((w) => (t + " " + norm(ch)).includes(w)).length * 1.5;
+      for (const w of raras) if (conPalabra(t, w) && !conPalabra(nq, w)) p -= 6;
+      const vivoT = /\b(live|en vivo|concierto)\b/.test(t), vivoQ = /\b(live|en vivo|concierto)\b/.test(nq);
+      if (vivoT !== vivoQ) p -= 3; // si piden "en vivo", se prefiere la versión en vivo
+      if (it.duracion && it.duracion < 60) p -= 5;
+      if (it.duracion > 12 * 60) p -= 4;
+      if (p > top) { top = p; mejor = it; }
+    }
+    return mejor;
+  }
+
+  // Busca por nombre y regresa el ID del mejor video (primero en tus Me gusta, que no gasta cuota)
   async function buscarVideo(texto) {
-    const d = await yt("search", { part: "snippet", type: "video", maxResults: 5, videoEmbeddable: "true", q: texto });
-    const v = (d.items || []).find((x) => x.id && x.id.videoId);
-    return v ? v.id.videoId : null;
+    const local = buscarLocal(texto)[0];
+    if (local && coincideFuerte(local, texto)) return local.videoId;
+    const m = elegirMejor(await buscarEnYouTube(texto), texto);
+    return m ? m.videoId : null;
   }
 
   async function obtenerInfo(videoId) {
@@ -619,25 +718,29 @@ function iniciarPanel() {
     if (!meGusta.some((c) => c.videoId === item.videoId)) {
       meGusta.unshift({ videoId: item.videoId, titulo: item.titulo, canal: item.canal || "" });
       dibujarMeGusta();
+      guardarMeGustaCache(); // v1.1
     }
     aviso(`♥ "${item.titulo}" ya está en tus Me gusta.`);
     dibujar();
   }
 
-  async function leerPlaylist(id, limite) {
+  // v1.1: con "conocidos" solo trae las nuevas: se detiene al encontrar 5 seguidas que ya tenías guardadas
+  async function leerPlaylist(id, limite, conocidos) {
     const items = [];
-    let pagina = "";
+    let pagina = "", seguidas = 0, parar = false;
     do {
       const d = await yt("playlistItems", { part: "snippet", playlistId: id, maxResults: 50, pageToken: pagina });
       for (const it of d.items || []) {
         const sn = it.snippet || {};
         const vid = sn.resourceId && sn.resourceId.videoId;
         if (!vid || sn.title === "Deleted video" || sn.title === "Private video") continue;
+        if (conocidos && conocidos.has(vid)) { if (++seguidas >= 5) { parar = true; break; } continue; }
+        seguidas = 0;
         items.push({ videoId: vid, titulo: sn.title, canal: (sn.videoOwnerChannelTitle || "").replace(/ - Topic$/, "") });
       }
       pagina = d.nextPageToken || "";
       indicador("Google", `Leyendo Me gusta… ${items.length}`, "");
-    } while (pagina && items.length < limite);
+    } while (pagina && !parar && items.length < limite);
     return items;
   }
   async function soloMusica(lista) {
@@ -651,24 +754,68 @@ function iniciarPanel() {
     return musica;
   }
 
-  async function cargarMeGusta() {
-    indicador("Google", "Leyendo Me gusta…", "");
-    let lista = [];
-    try { lista = await leerPlaylist("LM", 5000); fuenteMeGusta = "YouTube Music"; }
-    catch (e) { console.warn("No se pudo leer LM:", e.message); }
-    if (!lista.length) {
-      try { lista = await soloMusica(await leerPlaylist("LL", 3000)); fuenteMeGusta = "YouTube, solo música"; }
-      catch (e) { aviso("No pude leer tus Me gusta: " + e.message, "error"); indicador("Google", "Error al leer Me gusta", "error"); return; }
-    }
-    if (!lista.length) { aviso("Tu lista de Me gusta salió vacía.", "error"); indicador("Google", "Me gusta vacía", "error"); return; }
-    meGusta = lista;
+  // ---------- v1.1: Me gusta guardados en el navegador (carga al instante, sin gastar cuota) ----------
+  function guardarMeGustaCache() {
+    try {
+      localStorage.setItem("zonalSongMeGusta", JSON.stringify({
+        t: Date.now(), fuente: fuenteMeGusta, lista: meGusta.map((c) => [c.videoId, c.titulo, c.canal || ""]),
+      }));
+    } catch (e) { console.warn("No pude guardar los Me gusta:", e); }
+  }
+  function leerMeGustaCache() {
+    try {
+      const d = JSON.parse(localStorage.getItem("zonalSongMeGusta") || "null");
+      if (d && Array.isArray(d.lista) && d.lista.length) {
+        return { t: d.t, fuente: d.fuente || "", lista: d.lista.map(([videoId, titulo, canal]) => ({ videoId, titulo, canal })) };
+      }
+    } catch {}
+    return null;
+  }
+  // Pone la lista de Me gusta en uso; el relleno solo se rehace si se pide (o si no había)
+  function aplicarMeGusta(lista, fuente, rehacer) {
+    meGusta = lista; fuenteMeGusta = fuente;
     gustados = new Set(meGusta.map((c) => c.videoId));
-    bolsa = armarBolsa(meGusta); bolsaIdx = 0;
-    estado.cola = estado.cola.filter((c) => c.origen !== "relleno");
-    agregarRelleno(CONFIG.RELLENO_CANTIDAD);
-    indicador("Google", `${meGusta.length} canciones de ${fuenteMeGusta}`, "ok");
-    $("btnGoogle").textContent = "Reconectar Google";
+    if (rehacer || !estado.cola.some((c) => c.origen === "relleno")) {
+      bolsa = armarBolsa(meGusta); bolsaIdx = 0;
+      estado.cola = estado.cola.filter((c) => c.origen !== "relleno");
+      agregarRelleno(CONFIG.RELLENO_CANTIDAD);
+    }
     dibujarMeGusta();
+  }
+
+  // completa = true: vuelve a leer toda la lista (botón "Recargar Me gusta")
+  async function cargarMeGusta(completa) {
+    indicador("Google", "Leyendo Me gusta…", "");
+    const previa = completa ? null : leerMeGustaCache();
+    if (previa) {
+      // v1.1: solo trae las canciones nuevas desde la última vez
+      let nuevas = [];
+      const conocidos = new Set(previa.lista.map((c) => c.videoId));
+      try {
+        if (previa.fuente === "YouTube Music") nuevas = await leerPlaylist("LM", 5000, conocidos);
+        else { nuevas = await leerPlaylist("LL", 3000, conocidos); if (nuevas.length) nuevas = await soloMusica(nuevas); }
+      } catch (e) { console.warn("No pude revisar Me gusta nuevos:", e.message); }
+      const ids = new Set(nuevas.map((c) => c.videoId));
+      // las que ya tenías en memoria (por ejemplo, ♥ que diste aquí) se conservan
+      const lista = [...nuevas, ...meGusta.filter((c) => !ids.has(c.videoId)), ...previa.lista.filter((c) => !ids.has(c.videoId))];
+      const vistos = new Set();
+      aplicarMeGusta(lista.filter((c) => !vistos.has(c.videoId) && vistos.add(c.videoId)), previa.fuente, false);
+      guardarMeGustaCache();
+      indicador("Google", `${meGusta.length} canciones de ${fuenteMeGusta}` + (nuevas.length ? ` (+${nuevas.length} nuevas)` : ""), "ok");
+    } else {
+      let lista = [], fuente = "";
+      try { lista = await leerPlaylist("LM", 5000); fuente = "YouTube Music"; }
+      catch (e) { console.warn("No se pudo leer LM:", e.message); }
+      if (!lista.length) {
+        try { lista = await soloMusica(await leerPlaylist("LL", 3000)); fuente = "YouTube, solo música"; }
+        catch (e) { aviso("No pude leer tus Me gusta: " + e.message, "error"); indicador("Google", "Error al leer Me gusta", "error"); return; }
+      }
+      if (!lista.length) { aviso("Tu lista de Me gusta salió vacía.", "error"); indicador("Google", "Me gusta vacía", "error"); return; }
+      aplicarMeGusta(lista, fuente, true);
+      guardarMeGustaCache();
+      indicador("Google", `${meGusta.length} canciones de ${fuenteMeGusta}`, "ok");
+    }
+    $("btnGoogle").textContent = "Reconectar Google";
     if (!estado.actual) siguiente(); else guardar();
   }
 
@@ -1072,8 +1219,7 @@ function iniciarPanel() {
   }
 
   function dibujarMeGusta() {
-    const q = $("buscar").value.trim().toLowerCase();
-    const filtradas = q ? meGusta.filter((c) => (c.titulo + " " + c.canal).toLowerCase().includes(q)) : meGusta;
+    const filtradas = buscarLocal($("buscar").value); // v1.1: sin acentos y en cualquier orden
     const mostrar = filtradas.slice(0, 150);
     $("listaGusta").innerHTML = mostrar.length
       ? mostrar.map((c) => `
@@ -1090,7 +1236,11 @@ function iniciarPanel() {
 
   // ---------- Eventos ----------
   $("btnGoogle").onclick = conectarGoogle;
-  $("btnRecargar").onclick = conectarGoogle;
+  // v1.1: "Recargar Me gusta" vuelve a leer toda la lista (al conectar normal solo se traen las nuevas)
+  $("btnRecargar").onclick = () => {
+    if (tokenVigente()) cargarMeGusta(true);
+    else { trasToken = () => cargarMeGusta(true); conectarGoogle(); }
+  };
   // Cambia el relleno por una selección nueva, sin tocar peticiones ni tus canciones
   $("btnNuevoRelleno").onclick = () => {
     if (!meGusta.length) { aviso("Primero conecta Google para cargar tus Me gusta.", "error"); return; }
@@ -1140,7 +1290,56 @@ function iniciarPanel() {
   };
   $("btnManualYa").onclick = () => agregarManual("ya");
   $("btnManualSig").onclick = () => agregarManual("sig");
-  $("ligaManual").onkeydown = (e) => { if (e.key === "Enter") agregarManual("sig"); };
+  // v1.1: al escribir salen tus Me gusta que coinciden; Enter busca en YouTube (con una liga, Enter la agrega como antes)
+  let vistaResultados = new Map(), tmrBusca = null;
+  function filaResultado(c) {
+    vistaResultados.set(c.videoId, c);
+    const extra = [c.canal, fmtDur(c.duracion)].filter(Boolean).join(" · ");
+    return `<div class="res ${gustados.has(c.videoId) ? "gustada" : ""}" data-vid="${esc(c.videoId)}">
+      <img src="https://i.ytimg.com/vi/${esc(c.videoId)}/mqdefault.jpg" alt="" loading="lazy">
+      <div style="min-width:0"><div class="t" title="${esc(c.titulo)}">${esc(c.titulo)}</div><div class="s">${esc(extra)}</div></div>
+      <div class="acciones"><button class="mini" data-accion="ya" title="Poner ya">Ya</button><button class="mini" data-accion="sig" title="Poner después de la actual">Sig.</button></div>
+    </div>`;
+  }
+  function mostrarResultados(deYT) {
+    const q = $("ligaManual").value.trim();
+    vistaResultados = new Map();
+    if (!q || extraerVideoId(q)) { $("resultados").innerHTML = ""; return; }
+    const locales = buscarLocal(q).slice(0, 5);
+    let html = locales.length ? `<h4>En tus Me gusta</h4>` + locales.map(filaResultado).join("") : "";
+    if (deYT) html += `<h4>En YouTube</h4>` + (deYT.length ? deYT.map(filaResultado).join("") : `<div class="nota">YouTube no encontró nada.</div>`);
+    else html += `<button class="mini buscar-yt" data-accion="yt">🔎 Buscar "${esc(q)}" en YouTube (Enter)</button>`;
+    $("resultados").innerHTML = html;
+  }
+  async function buscarManualYT() {
+    const q = $("ligaManual").value.trim();
+    if (!q || extraerVideoId(q)) return;
+    if (!puedeBuscar()) { aviso("Para buscar en YouTube falta la API key en config.js. Pega una liga.", "error"); return; }
+    $("resultados").insertAdjacentHTML("beforeend", `<div class="nota" id="buscandoYT">Buscando en YouTube…</div>`);
+    try {
+      const r = await buscarEnYouTube(q);
+      if ($("ligaManual").value.trim() === q) mostrarResultados(r);
+    } catch (e) {
+      const b = $("buscandoYT"); if (b) b.remove();
+      aviso(/quota/i.test(e.message) ? "Se acabaron las búsquedas de YouTube de hoy. Pega una liga o elige de tus Me gusta." : "No se pudo buscar en YouTube: " + e.message, "error");
+    }
+  }
+  $("ligaManual").oninput = () => { clearTimeout(tmrBusca); tmrBusca = setTimeout(() => mostrarResultados(), 150); };
+  $("ligaManual").onkeydown = (e) => {
+    if (e.key !== "Enter") return;
+    if (extraerVideoId($("ligaManual").value)) agregarManual("sig");
+    else buscarManualYT();
+  };
+  $("resultados").onclick = (e) => {
+    const btn = e.target.closest("button[data-accion]");
+    if (!btn) return;
+    if (btn.dataset.accion === "yt") { buscarManualYT(); return; }
+    const info = vistaResultados.get(btn.closest(".res").dataset.vid);
+    if (!info) return;
+    agregarTuya({ videoId: info.videoId, titulo: info.titulo, canal: info.canal, duracion: info.duracion || 0 }, btn.dataset.accion === "ya" ? "ya" : "sig");
+    $("ligaManual").value = ""; $("resultados").innerHTML = "";
+    aviso(`Agregaste "${info.titulo}"`);
+  };
   $("btnOverlay").onclick = () => window.open(location.pathname + "?overlay", "zonalOverlay", "width=520,height=560");
   $("btnReiniciar").onclick = () => {
     if (!confirm("¿Vaciar la lista, los usuarios y los bloqueos? La canción actual se detiene.")) return;
@@ -1211,6 +1410,15 @@ function iniciarPanel() {
       guardar();
     },
   });
+
+  // v1.1: arranca con los Me gusta guardados, sin esperar a Google. La canción queda lista (sin sonar) hasta que des Reproducir.
+  const cacheGusta = leerMeGustaCache();
+  if (cacheGusta) {
+    aplicarMeGusta(cacheGusta.lista, cacheGusta.fuente, false);
+    if (!estado.actual && estado.cola.length) estado.actual = estado.cola.shift();
+    indicador("Google", `${meGusta.length} Me gusta guardados (conecta Google para ver nuevos)`, "");
+    guardar();
+  }
 
   dibujar();
   if (!window.ZONAL_CONFIG) aviso("No encontré config.js. Súbelo a GitHub junto a index.html.", "error");
