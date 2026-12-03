@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Zonal Song v1.2</title>
+<title>Zonal Song v1.3</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Oswald:wght@500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
@@ -208,6 +208,7 @@
   .barra h1 { font: 700 24px var(--titulo); color: var(--tu); letter-spacing: .03em; text-shadow: 0 0 12px rgba(255, 122, 0, .6); }
   .barra h1 small { margin-left: 6px; font: 400 13px var(--mono); color: var(--relleno); text-shadow: 0 0 6px rgba(57, 255, 106, .7); }
   .estado { font: 13px var(--mono); padding: 3px 9px; background: #000; border: 1px solid #3c2a22; }
+  .cuenta img { width: 20px; height: 20px; border-radius: 50%; } /* v1.3 */
   .punto.ok { box-shadow: 0 0 6px var(--relleno); }
   .punto.error { box-shadow: 0 0 6px var(--peligro); }
   .ventana {
@@ -276,6 +277,8 @@ const CONFIG = Object.assign({
   RELLENO_CANTIDAD: 50,
   DURACION_MAXIMA_MIN: 0,
   VOLUMEN_INICIAL: 60,
+  // v1.3: ayudante en Cloudflare que guarda el permiso de Google (entra solo, sin ventanas)
+  AUTH_URL: "https://zonal-song-auth.zonalcarlo.workers.dev",
 }, window.ZONAL_CONFIG || {});
 
 const ES_OVERLAY = new URLSearchParams(location.search).has("overlay");
@@ -319,7 +322,8 @@ function iniciarPanel() {
   // ---------- Estructura ----------
   document.getElementById("app").innerHTML = `
     <header class="barra">
-      <h1>ZONAL · SONG <small>v1.2</small></h1>
+      <h1>ZONAL · SONG <small>v1.3</small></h1>
+      <span class="estado cuenta" id="cuenta" style="display:none"><img id="cuentaFoto" alt=""><span id="cuentaNombre"></span></span>
       <span class="estado"><span class="punto" id="puntoGoogle"></span><span id="txtGoogle">Me gusta sin cargar</span></span>
       <span class="estado"><span class="punto" id="puntoChat"></span><span id="txtChat">Chat sin conectar</span></span>
       <span class="estado"><span class="punto" id="puntoPublica"></span><span id="txtPublica">Lista pública sin conectar</span></span>
@@ -476,7 +480,8 @@ function iniciarPanel() {
   const puedeBuscar = () => hayApiKey() || tokenVigente();
 
   // Usa tu sesión de Google si sigue vigente; si no, la API key
-  async function yt(recurso, params) {
+  async function yt(recurso, params, reintento) {
+    if (!tokenVigente() && llavePanel) await tokenDelAyudante(); // v1.3
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) if (v !== "" && v != null) q.set(k, v);
     const opciones = {};
@@ -485,6 +490,7 @@ function iniciarPanel() {
     else throw new Error("Sin acceso a YouTube");
     const r = await fetch(`https://www.googleapis.com/youtube/v3/${recurso}?${q}`, opciones);
     const d = await r.json().catch(() => ({}));
+    if (r.status === 401 && llavePanel && !reintento && (await tokenDelAyudante(true))) return yt(recurso, params, true); // v1.3
     if (!r.ok) throw new Error((d.error && d.error.message) || "Error " + r.status);
     return d;
   }
@@ -724,7 +730,93 @@ function iniciarPanel() {
   g.async = true;
   document.head.appendChild(g);
 
-  function conectarGoogle() {
+  // ---------- v1.3: entrar solo con el ayudante de Cloudflare (zonal-song-auth) ----------
+  // El ayudante guarda el permiso de renovación de Google; el panel le pide un permiso fresco con la "llave del panel".
+  let llavePanel = "", estadoAyudante = "", pidiendoToken = null;
+  try { llavePanel = localStorage.getItem("zonalSongLlave") || ""; } catch {}
+  function tokenDelAyudante(forzar) {
+    if (!llavePanel || !CONFIG.AUTH_URL) return Promise.resolve(false);
+    if (pidiendoToken) return pidiendoToken;
+    pidiendoToken = (async () => {
+      try {
+        const r = await fetch(CONFIG.AUTH_URL + "/token" + (forzar ? "?nuevo" : ""), { method: "POST", headers: { Authorization: "Bearer " + llavePanel } });
+        const d = await r.json().catch(() => ({}));
+        if (r.status === 401) {
+          estadoAyudante = "llave"; llavePanel = "";
+          try { localStorage.removeItem("zonalSongLlave"); } catch {}
+          aviso("La llave del panel no es correcta. Da clic en Conectar con Google y pégala otra vez.", "error");
+          return false;
+        }
+        if (d.error === "sin_login") {
+          estadoAyudante = "sin_login";
+          indicador("Google", "Falta autorizar Google (una sola vez)", "error");
+          $("btnGoogle").textContent = "Autorizar Google (una vez)";
+          return false;
+        }
+        if (!r.ok || !d.access_token) throw new Error(d.detalle || d.error || "Error " + r.status);
+        token = d.access_token;
+        tokenExpira = Date.now() + (Number(d.expires_in || 3000) - 60) * 1000;
+        estadoAyudante = "ok";
+        return true;
+      } catch (e) {
+        console.warn("Ayudante de Google:", e);
+        estadoAyudante = "error";
+        return false;
+      } finally { pidiendoToken = null; }
+    })();
+    return pidiendoToken;
+  }
+  // Lo que se hace al tener permiso: lista pública, Me gusta nuevos y tu nombre arriba
+  async function alConectarAyudante() {
+    $("btnGoogle").textContent = "Reconectar Google";
+    conectarPublica(token);
+    mostrarCuenta();
+    await cargarMeGusta();
+  }
+  async function mostrarCuenta() {
+    try {
+      const d = await yt("channels", { part: "snippet", mine: "true" });
+      const c = d.items && d.items[0];
+      if (!c) return;
+      $("cuentaNombre").textContent = c.snippet.title;
+      const foto = c.snippet.thumbnails && c.snippet.thumbnails.default;
+      if (foto) $("cuentaFoto").src = foto.url; else $("cuentaFoto").remove();
+      $("cuenta").style.display = "";
+    } catch (e) { console.warn("Cuenta:", e.message); }
+  }
+  // Cada 5 minutos: si al permiso le quedan menos de 10, se renueva solo
+  setInterval(() => {
+    if (llavePanel && estadoAyudante === "ok" && tokenExpira - Date.now() < 10 * 60 * 1000) tokenDelAyudante(true);
+  }, 5 * 60 * 1000);
+  // Si fuiste a autorizar Google en otra pestaña, al volver aquí se conecta solo
+  window.addEventListener("focus", async () => {
+    if (estadoAyudante === "sin_login" && (await tokenDelAyudante())) { aviso("Google quedó autorizado. ¡Listo!"); alConectarAyudante(); }
+  });
+
+  async function conectarGoogle() {
+    // v1.3: primero el ayudante (sin ventanas de Google). Si no está disponible, se usa la ventana de antes.
+    if (CONFIG.AUTH_URL) {
+      if (!llavePanel) {
+        const l = (prompt("Pega la llave del panel (archivo LLAVE_PANEL.txt). Solo se pide una vez en este navegador.\nDeja vacío y Aceptar para usar la ventana de Google de antes.") || "").trim();
+        if (l) { llavePanel = l; try { localStorage.setItem("zonalSongLlave", l); } catch {} }
+      }
+      if (llavePanel) {
+        if (playerListo && estado.actual) player.playVideo(); // este clic también desbloquea el audio
+        if (await tokenDelAyudante(true)) { aviso("Conectado con Google."); await alConectarAyudante(); return; }
+        if (estadoAyudante === "sin_login") {
+          window.open(CONFIG.AUTH_URL + "/login", "_blank");
+          aviso("Se abrió una pestaña para autorizar Google una sola vez. Al terminar, regresa aquí.");
+          return;
+        }
+        if (estadoAyudante === "llave") return;
+        aviso("El ayudante de Cloudflare no respondió; uso la ventana de Google.", "error");
+      }
+    }
+    conectarGoogleVentana();
+  }
+
+  // La forma de antes (v1.0): ventana de Google, permiso de 1 hora
+  function conectarGoogleVentana() {
     if (String(CONFIG.GOOGLE_CLIENT_ID).startsWith("PEGA")) {
       aviso("Falta poner tu Client ID de Google en la configuración del archivo.", "error"); return;
     }
@@ -754,7 +846,7 @@ function iniciarPanel() {
   async function darMeGusta(item) {
     if (!item || gustados.has(item.videoId)) return;
     // La sesión de Google dura una hora; si ya venció, la pide de nuevo y luego da el like
-    if (!tokenVigente()) {
+    if (!tokenVigente() && !(await tokenDelAyudante())) { // v1.3: con el ayudante ya no se abre ninguna ventana
       if (!tokenClient) { aviso("Primero conecta Google.", "error"); return; }
       trasToken = () => darMeGusta(item);
       tokenClient.requestAccessToken({ prompt: "" });
@@ -1295,9 +1387,9 @@ function iniciarPanel() {
   // ---------- Eventos ----------
   $("btnGoogle").onclick = conectarGoogle;
   // v1.1: "Recargar Me gusta" vuelve a leer toda la lista (al conectar normal solo se traen las nuevas)
-  $("btnRecargar").onclick = () => {
-    if (tokenVigente()) cargarMeGusta(true);
-    else { trasToken = () => cargarMeGusta(true); conectarGoogle(); }
+  $("btnRecargar").onclick = async () => {
+    if (tokenVigente() || (await tokenDelAyudante())) cargarMeGusta(true); // v1.3
+    else { trasToken = () => cargarMeGusta(true); conectarGoogleVentana(); }
   };
   // Cambia el relleno por una selección nueva, sin tocar peticiones ni tus canciones
   $("btnNuevoRelleno").onclick = () => {
@@ -1476,6 +1568,12 @@ function iniciarPanel() {
     if (!estado.actual && estado.cola.length) estado.actual = estado.cola.shift();
     indicador("Google", `${meGusta.length} Me gusta guardados (conecta Google para ver nuevos)`, "");
     guardar();
+  }
+
+  // v1.3: si este navegador ya tiene la llave del panel, entra solo con tu cuenta
+  if (llavePanel && CONFIG.AUTH_URL) {
+    indicador("Google", "Conectando con tu cuenta…", "");
+    tokenDelAyudante().then((ok) => { if (ok) alConectarAyudante(); else if (estadoAyudante === "error") indicador("Google", "El ayudante no respondió: da clic en Conectar", "error"); });
   }
 
   dibujar();

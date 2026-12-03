@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zonal Song: privacidad v1.0</title>
+<style>
+  body { margin: 0; background: #06030a; color: #f6ece2; font: 500 17px/1.5 "Arial Narrow", Arial, sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 32px 20px 60px; }
+  h1 { color: #ffb000; border-bottom: 2px solid #ff7a00; padding-bottom: 10px; }
+  h2 { color: #ff7a00; font-size: 19px; margin-top: 26px; }
+  a { color: #39ff6a; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Zonal Song · Privacidad</h1>
+  <p>Zonal Song es el panel de música del stream de ZonalMan. Lo usa solo ZonalMan con su propia cuenta de Google.</p>
+
+  <h2>Qué datos usa</h2>
+  <p>Con el permiso de YouTube de la cuenta de ZonalMan, el panel lee su lista de "Me gusta", busca videos y da "Me gusta" a canciones. No lee datos de otras personas.</p>
+  <p>Los espectadores que piden canciones en el chat de Twitch solo comparten su nombre de usuario público de Twitch y el nombre de la canción que piden.</p>
+
+  <h2>Dónde se guardan</h2>
+  <ul>
+    <li>La lista de canciones y los "Me gusta" se guardan en el navegador de ZonalMan.</li>
+    <li>La lista pública (canción actual y las siguientes, con el nombre de quien la pidió) se guarda en Firebase para mostrarla en <a href="lista.html">la lista pública</a>.</li>
+    <li>El permiso de Google se guarda de forma privada en un servicio de Cloudflare que solo usa este panel.</li>
+  </ul>
+
+  <h2>Lo que no hace</h2>
+  <p>No vende ni comparte datos, no muestra publicidad y no usa los datos de Google para nada más que el panel de música.</p>
+
+  <h2>Quitar el permiso</h2>
+  <p>El permiso se puede quitar en cualquier momento desde <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</p>
+
+  <h2>Contacto</h2>
+  <p>Escríbele a ZonalMan en su canal de Twitch: <a href="https://www.twitch.tv/zonalman">twitch.tv/zonalman</a>.</p>
+</main>
+</body>
+</html>
