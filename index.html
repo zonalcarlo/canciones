@@ -3,7 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Zonal Song v1.3</title>
+<title>Zonal Song v1.3.1</title>
+<!-- v1.3.1: guarda bien el acomodo de los módulos en Firefox/CCZ (no pisa con ceros al cambiar de pestaña y respalda en el Centro de Control). v1.3: inicio automático con Cloudflare Worker. v1.2: estilo Centro de Control. -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Oswald:wght@500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
@@ -1116,6 +1117,37 @@ function iniciarPanel() {
       lateral: { x: c1 + c2 + c3 + g * 4, y: g, w: c4, h: H - g * 2 },
     };
   }
+  // v1.3.1: mínimos para no guardar ventanas ocultas (0x0) al cambiar de pestaña en el CCZ
+  const ACOMODO_MIN = { w: 120, h: 80 };
+  let acomodoListo = false;
+  let ultimoAcomodoTxt = "";
+
+  function limpiarAcomodo(a) {
+    if (!a || typeof a !== "object") return null;
+    const limpio = {};
+    let cuenta = 0;
+    ventanas.forEach((v) => {
+      const p = a[v.dataset.ventana];
+      if (!p || typeof p !== "object") return;
+      const x = Number(p.x), y = Number(p.y), w = Number(p.w), h = Number(p.h);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) return;
+      if (x < 0 || y < 0 || w < ACOMODO_MIN.w || h < ACOMODO_MIN.h) return;
+      limpio[v.dataset.ventana] = { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+      cuenta++;
+    });
+    return cuenta > 0 ? limpio : null;
+  }
+  function esVisibleParaGuardar() {
+    if (document.hidden || window.innerWidth <= 900) return false;
+    if (escritorio.clientWidth < 300 || escritorio.clientHeight < 200) return false;
+    return ventanas.every((v) => v.offsetWidth >= ACOMODO_MIN.w && v.offsetHeight >= ACOMODO_MIN.h);
+  }
+  function notificarAcomodoPadre(a) {
+    // v1.3.1: si está dentro del Centro de Control (Firefox file://), respalda también en el padre
+    if (window.parent && window.parent !== window) {
+      try { window.parent.postMessage({ tipo: "zonalSongAcomodo", acomodo: a }, "*"); } catch {}
+    }
+  }
   function aplicarAcomodo(a) {
     ventanas.forEach((v) => {
       const p = a[v.dataset.ventana];
@@ -1123,17 +1155,42 @@ function iniciarPanel() {
       Object.assign(v.style, { left: p.x + "px", top: p.y + "px", width: p.w + "px", height: p.h + "px" });
     });
   }
-  function guardarAcomodo() {
+  function guardarAcomodo(forzar) {
+    if (!esVisibleParaGuardar()) return;
     const a = {};
     ventanas.forEach((v) => {
-      a[v.dataset.ventana] = { x: v.offsetLeft, y: v.offsetTop, w: v.offsetWidth, h: v.offsetHeight };
+      a[v.dataset.ventana] = {
+        x: Math.max(0, v.offsetLeft),
+        y: Math.max(0, v.offsetTop),
+        w: v.offsetWidth,
+        h: v.offsetHeight,
+      };
     });
-    try { localStorage.setItem("zonalSongAcomodo", JSON.stringify(a)); } catch {}
+    const txt = JSON.stringify(a);
+    if (!forzar && txt === ultimoAcomodoTxt) return;
+    ultimoAcomodoTxt = txt;
+    try { localStorage.setItem("zonalSongAcomodo", txt); } catch {}
+    notificarAcomodoPadre(a);
   }
   let acomodo = null;
-  try { acomodo = JSON.parse(localStorage.getItem("zonalSongAcomodo") || "null"); } catch {}
+  try { acomodo = limpiarAcomodo(JSON.parse(localStorage.getItem("zonalSongAcomodo") || "null")); } catch {}
   const base = acomodoOriginal();
   aplicarAcomodo(Object.assign({}, base, acomodo || {}));
+  ultimoAcomodoTxt = JSON.stringify(Object.assign({}, base, acomodo || {}));
+
+  // v1.3.1: pedir al Centro de Control su copia del acomodo (por si Firefox aisló el localStorage del iframe)
+  if (window.parent && window.parent !== window) {
+    window.addEventListener("message", (ev) => {
+      if (ev.source !== window.parent || !ev.data || ev.data.tipo !== "zonalSongAplicarAcomodo") return;
+      const delPadre = limpiarAcomodo(ev.data.acomodo);
+      if (!delPadre) return;
+      const combinado = Object.assign({}, acomodoOriginal(), delPadre);
+      aplicarAcomodo(combinado);
+      ultimoAcomodoTxt = JSON.stringify(combinado);
+      try { localStorage.setItem("zonalSongAcomodo", ultimoAcomodoTxt); } catch {}
+    });
+    try { window.parent.postMessage({ tipo: "zonalSongPedirAcomodo" }, "*"); } catch {}
+  }
 
   ventanas.forEach((v) => {
     v.addEventListener("pointerdown", () => { v.style.zIndex = ++zTope; });
@@ -1151,20 +1208,29 @@ function iniciarPanel() {
         document.body.classList.remove("moviendo-ventana");
         window.removeEventListener("pointermove", mover);
         window.removeEventListener("pointerup", soltar);
-        guardarAcomodo();
+        acomodoListo = true;
+        guardarAcomodo(true);
       };
       window.addEventListener("pointermove", mover);
       window.addEventListener("pointerup", soltar);
     });
   });
-  // Guarda también cuando cambias el tamaño desde la esquina
+  // Guarda también cuando cambias el tamaño desde la esquina (v1.3.1: ignora ocultamiento 0x0 y disparo inicial)
   let tmrAcomodo = null;
-  const observador = new ResizeObserver(() => { clearTimeout(tmrAcomodo); tmrAcomodo = setTimeout(guardarAcomodo, 400); });
+  const observador = new ResizeObserver(() => {
+    if (!acomodoListo || !esVisibleParaGuardar()) return;
+    clearTimeout(tmrAcomodo);
+    tmrAcomodo = setTimeout(() => guardarAcomodo(false), 400);
+  });
   ventanas.forEach((v) => observador.observe(v));
+  setTimeout(() => { acomodoListo = true; }, 600);
 
   $("btnAcomodo").onclick = () => {
     try { localStorage.removeItem("zonalSongAcomodo"); } catch {}
-    aplicarAcomodo(acomodoOriginal());
+    notificarAcomodoPadre(null);
+    const orig = acomodoOriginal();
+    aplicarAcomodo(orig);
+    ultimoAcomodoTxt = JSON.stringify(orig);
   };
 
   // ---------- Lista pública (Firebase) ----------
