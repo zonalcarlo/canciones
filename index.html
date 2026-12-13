@@ -812,7 +812,7 @@ function iniciarPanel() {
   // ---------- Estructura ----------
   document.getElementById("app").innerHTML = `
     <header class="barra">
-      <h1>ZONAL · SONG <small>v1.5</small></h1>
+      <h1>ZONAL · SONG <small>v1.6</small></h1>
       <span class="estado cuenta" id="cuenta" style="display:none"><img id="cuentaFoto" alt=""><span id="cuentaNombre"></span></span>
       <span class="estado"><span class="punto" id="puntoGoogle"></span><span id="txtGoogle">Me gusta sin cargar</span></span>
       <span class="estado"><span class="punto" id="puntoChat"></span><span id="txtChat">Chat sin conectar</span></span>
@@ -1123,7 +1123,9 @@ function iniciarPanel() {
     });
     tiendaBridge = {
       stream: "",
+      abierta: true,
       receptor: receptorTienda,
+      disponible: () => tiendaBridge.abierta !== false && !!tiendaBridge.stream,
       pedir: (pedido, videoId, titulo) => new Promise((resolve, reject) => {
         pedidosConsultados.add(pedido.id);
         const timer = setTimeout(() => {
@@ -1174,6 +1176,7 @@ function iniciarPanel() {
       if (d.tipo === "zonalTiendaEstado") {
         const cambioStream = typeof d.stream === "string" && d.stream && d.stream !== tiendaBridge.stream;
         if (typeof d.stream === "string" && d.stream) tiendaBridge.stream = d.stream;
+        if (typeof d.abierta === "boolean") tiendaBridge.abierta = d.abierta;
         if (cambioStream) ruta.rehidratar(tiendaBridge.stream);
         if (receptorTienda.esActivo()) ruta.conciliarAhora();
         return;
