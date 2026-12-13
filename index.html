@@ -3,7 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Zonal Song v1.3.1</title>
+<title>Zonal Song v1.6</title>
+<!-- v1.6 (J5.2d-2): modo ?tienda=1 dentro del CCZ (IRC apagado, receptor único + latido 10 s y puente postMessage zonalTienda* con window.parent). Sin ?tienda=1 sigue el modo IRC habitual. -->
+<!-- v1.5 (J5.2c-3): msgId por canción, siguiente(motivo), guardia anti-doble-fallo de YouTube, receptor único con latido de 10 s y conciliación al reconectar. El modo normal por IRC sigue igual. -->
+<!-- v1.4: ruta musical compartida con la prueba local de Tienda. La página normal sigue solo por IRC. -->
 <!-- v1.3.1: guarda bien el acomodo de los módulos en Firefox/CCZ (no pisa con ceros al cambiar de pestaña y respalda en el Centro de Control). v1.3: inicio automático con Cloudflare Worker. v1.2: estilo Centro de Control. -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -267,6 +270,492 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script src="config.js"></script>
+<script id="ruta-musical">
+// v1.5 (J5.2c-3): tiempos ajustables del receptor único y del error de YouTube.
+const RECEPTOR = {
+  LATIDO_MS: 10000,
+  EXPIRA_MS: 25000,
+  ERROR_YT_MS: 800,
+  CLAVE: "zonalSongReceptor",
+  VIGENCIA_LISTA_MS: 12 * 3600 * 1000,
+};
+
+// v1.5: coordina un solo receptor activo con latido periódico. Si cae o deja de latir, la tienda se pausa (nunca vuelve a IRC gratis).
+function crearReceptorUnico({
+  clave = RECEPTOR.CLAVE,
+  latidoMs = RECEPTOR.LATIDO_MS,
+  expiraMs = RECEPTOR.EXPIRA_MS,
+  instanciaId = "r-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+  alCambio = () => {},
+  alLatido = () => {},
+} = {}) {
+  let estado = "iniciando"; // "activo" | "espera" | "pausado"
+  let dueno = "";
+  let ultimoLatido = 0;
+  let reclamoTs = 0;
+  let latidoCongelado = false;
+  let cerrado = false;
+  let canal = null;
+
+  function leerDueno() {
+    try {
+      const raw = localStorage.getItem(clave);
+      if (!raw) return null;
+      const d = JSON.parse(raw);
+      if (!d || typeof d.id !== "string" || !Number.isFinite(d.ts)) return null;
+      if (Date.now() - d.ts > expiraMs) return null;
+      return d;
+    } catch { return null; }
+  }
+  function escribirDueno(ts) {
+    try { localStorage.setItem(clave, JSON.stringify({ id: instanciaId, ts })); } catch {}
+  }
+  function avisarCanal(msg) {
+    try { if (canal) canal.postMessage(msg); } catch {}
+  }
+  function cambiar(nuevo, motivo = "") {
+    if (estado === nuevo && motivo !== "latido") return;
+    estado = nuevo;
+    alCambio(nuevo, { id: instanciaId, dueno, ultimoLatido, motivo });
+  }
+  function latir() {
+    if (cerrado || estado !== "activo" || latidoCongelado) return false;
+    const d = leerDueno();
+    if (d && d.id !== instanciaId) {
+      dueno = d.id;
+      ultimoLatido = d.ts;
+      cambiar("espera", "otro-activo");
+      return false;
+    }
+    const ahora = Date.now();
+    ultimoLatido = ahora;
+    dueno = instanciaId;
+    escribirDueno(ahora);
+    avisarCanal({ tipo: "latido", id: instanciaId, ts: ahora });
+    alLatido({ id: instanciaId, ts: ahora });
+    return true;
+  }
+  function reclamar(forzar = false) {
+    if (cerrado) return false;
+    latidoCongelado = false;
+    const d = leerDueno();
+    if (!forzar && d && d.id !== instanciaId) {
+      dueno = d.id;
+      ultimoLatido = d.ts;
+      cambiar("espera", "ya-activo");
+      avisarCanal({ tipo: "consulta", id: instanciaId });
+      return false;
+    }
+    const ahora = Date.now();
+    reclamoTs = ahora;
+    ultimoLatido = ahora;
+    dueno = instanciaId;
+    escribirDueno(ahora);
+    avisarCanal({ tipo: "reclamo", id: instanciaId, ts: ahora, forzar: !!forzar });
+    cambiar("activo", forzar ? "retomado" : "inicio");
+    alLatido({ id: instanciaId, ts: ahora });
+    return true;
+  }
+  function procesarMensaje(msg) {
+    if (cerrado || !msg || msg.id === instanciaId) return;
+    if (msg.tipo === "consulta") {
+      if (estado === "activo" && !latidoCongelado) latir();
+      return;
+    }
+    if (msg.tipo === "reclamo") {
+      if (estado === "activo" && !latidoCongelado) {
+        const pierdeCarrera = msg.forzar || msg.ts < reclamoTs || (msg.ts === reclamoTs && msg.id < instanciaId);
+        if (pierdeCarrera) {
+          dueno = msg.id;
+          ultimoLatido = msg.ts;
+          cambiar("espera", msg.forzar ? "cedido" : "desempate");
+        } else {
+          latir();
+        }
+      } else {
+        dueno = msg.id;
+        ultimoLatido = msg.ts;
+        cambiar("espera", "nuevo-activo");
+      }
+      return;
+    }
+    if (msg.tipo === "latido") {
+      if (estado === "activo") {
+        const d = leerDueno();
+        if ((d && d.id === msg.id) || msg.id < instanciaId) {
+          dueno = msg.id;
+          ultimoLatido = msg.ts;
+          cambiar("espera", "otro-latido");
+        }
+      } else {
+        dueno = msg.id;
+        ultimoLatido = msg.ts;
+        if (estado !== "espera") cambiar("espera", "activo-latio");
+      }
+      return;
+    }
+    if (msg.tipo === "salida" && estado === "espera" && msg.id === dueno) {
+      dueno = "";
+      cambiar("pausado", "activo-salio");
+    }
+  }
+  function alStorage(ev) {
+    if (cerrado || ev.key !== clave) return;
+    if (!ev.newValue) {
+      if (estado === "espera") { dueno = ""; cambiar("pausado", "activo-salio"); }
+      return;
+    }
+    try {
+      const d = JSON.parse(ev.newValue);
+      if (d && d.id && d.id !== instanciaId) procesarMensaje({ tipo: "latido", id: d.id, ts: d.ts });
+    } catch {}
+  }
+  try {
+    canal = new BroadcastChannel(clave);
+    canal.onmessage = (e) => procesarMensaje(e.data);
+  } catch {}
+  if (typeof window !== "undefined") window.addEventListener("storage", alStorage);
+
+  const pasoMs = Math.max(25, Math.min(Math.floor(latidoMs / 2) || 25, 1000));
+  const timer = setInterval(() => {
+    if (cerrado) return;
+    const ahora = Date.now();
+    if (estado === "activo") {
+      if (latidoCongelado) {
+        if (ahora - ultimoLatido > expiraMs) cambiar("pausado", "latido-vencido");
+      } else if (ahora - ultimoLatido >= latidoMs) {
+        latir();
+      }
+    } else if (estado === "espera") {
+      const d = leerDueno();
+      if (!d) {
+        dueno = "";
+        cambiar("pausado", "latido-perdido");
+      } else {
+        dueno = d.id;
+        ultimoLatido = d.ts;
+      }
+    }
+  }, pasoMs);
+
+  function liberar() {
+    if (cerrado) return;
+    cerrado = true;
+    clearInterval(timer);
+    if (typeof window !== "undefined") window.removeEventListener("storage", alStorage);
+    if (estado === "activo") {
+      try {
+        const d = JSON.parse(localStorage.getItem(clave) || "null");
+        if (d && d.id === instanciaId) localStorage.removeItem(clave);
+      } catch {}
+      avisarCanal({ tipo: "salida", id: instanciaId });
+    }
+    try { if (canal) canal.close(); } catch {}
+    canal = null;
+  }
+  if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", liberar, { once: true });
+    window.addEventListener("beforeunload", liberar, { once: true });
+  }
+  reclamar(false);
+  return {
+    id: instanciaId,
+    estado: () => estado,
+    esActivo: () => estado === "activo" && !latidoCongelado,
+    dueno: () => dueno,
+    ultimoLatido: () => ultimoLatido,
+    latir,
+    reclamar,
+    pausarLatido: () => { latidoCongelado = true; },
+    reanudarLatido: () => { latidoCongelado = false; if (estado === "activo") latir(); },
+    liberar,
+  };
+}
+
+// v1.5: código común de Música y de la sala aislada J5.2c. Sin arranque ni conexiones.
+function crearRutaMusical({ estado, CONFIG, nuevoId, puedeBuscar, buscarVideo, obtenerInfo,
+                            aviso, siguiente, guardar, tienda = null }) {
+  function extraerVideoId(texto) {
+    if (!texto) return null;
+    texto = texto.trim().split(/\s+/)[0];
+    const valida = (id) => (/^[\w-]{11}$/.test(id || "") ? id : null);
+    if (!/[./]/.test(texto)) return null;
+    let u;
+    try { u = new URL(/^https?:\/\//i.test(texto) ? texto : "https://" + texto); } catch { return null; }
+    const host = u.hostname.replace(/^(www\.|m\.)/, "");
+    if (host === "youtu.be") return valida(u.pathname.slice(1, 12));
+    if (host === "youtube.com" || host === "music.youtube.com") {
+      if (u.searchParams.get("v")) return valida(u.searchParams.get("v"));
+      const m = u.pathname.match(/^\/(shorts|embed|live|v)\/([\w-]{11})/);
+      if (m) return m[2];
+    }
+    return null;
+  }
+  function crearItem(info, origen, extra = {}) {
+    const item = {
+      id: nuevoId(), videoId: info.videoId, titulo: info.titulo, canal: info.canal || "",
+      duracion: info.duracion || 0, origen, prioridad: !!extra.prioridad,
+      pedidoPor: extra.pedidoPor || "", login: extra.login || "", sinTitulo: !!info.sinTitulo,
+    };
+    if (extra.pedido) {
+      item.pedido = extra.pedido;
+      item.msgId = extra.pedido.id || extra.pedido.msgId || "";
+    }
+    return item;
+  }
+
+  // ---------- Reglas de la lista ----------
+  // Tus canciones de "Siguiente": justo después de la actual, detrás de otras tuyas de "Siguiente"
+  function insertarSiguiente(item) {
+    let i = 0;
+    while (i < estado().cola.length && estado().cola[i].prioridad) i++;
+    estado().cola.splice(i, 0, item);
+  }
+  // Peticiones del chat: después de la última canción que no sea relleno
+  function insertarPeticion(item) {
+    let ultima = -1;
+    estado().cola.forEach((c, i) => { if (c.origen !== "relleno") ultima = i; });
+    estado().cola.splice(ultima + 1, 0, item);
+  }
+  function quitarDelRelleno(videoId) {
+    estado().cola = estado().cola.filter((c) => !(c.origen === "relleno" && c.videoId === videoId));
+  }
+  function yaEstaPedida(videoId) {
+    return (estado().actual && estado().actual.videoId === videoId) ||
+      estado().cola.some((c) => c.origen !== "relleno" && c.videoId === videoId);
+  }
+  function leerLinea(linea) {
+    if (conTienda) return;
+    const tags = {};
+    let resto = linea;
+    if (linea[0] === "@") {
+      const i = linea.indexOf(" ");
+      linea.slice(1, i).split(";").forEach((p) => { const j = p.indexOf("="); tags[p.slice(0, j)] = p.slice(j + 1); });
+      resto = linea.slice(i + 1);
+    }
+    const m = resto.match(/^:(\w+)!\S+ PRIVMSG #\S+ :(.*)$/);
+    if (!m) return;
+    const login = m[1].toLowerCase();
+    const mensaje = m[2].trim();
+    const partes = mensaje.split(/\s+/);
+    if (partes[0].toLowerCase() !== CONFIG.COMANDO.toLowerCase()) return;
+    const nombre = tags["display-name"] || login;
+    const esDueno = (tags.badges || "").includes("broadcaster/");
+    return peticionChat(nombre, login, partes.slice(1).join(" "), esDueno);
+  }
+
+  // v1.5: el origen se fija al arrancar. Un corte de Tienda o de latido nunca habilita IRC.
+  const conTienda = tienda !== null;
+  const mensajes = new Map(), ocupados = new Set(), reservas = new Set();
+  const cierresEnviados = new Set(), pistasIniciadas = new Set();
+  let revisar = false;
+  let errorTimer = null, errorPistaId = null;
+
+  function rechazo(motivo) {
+    aviso(motivo, "error", true);
+    return { ok: false, motivo, revisar };
+  }
+  function estadoReceptor() {
+    if (!conTienda || !tienda.receptor) return "activo";
+    if (!tienda.receptor.esActivo()) {
+      return tienda.receptor.estado() === "espera" ? "espera" : "pausado";
+    }
+    return "activo";
+  }
+  function permiso(nombre, login, esDueno) {
+    if (esDueno) return "";
+    if (!estado().abiertas) return nombre + ": las peticiones están cerradas por ahora.";
+    if (estado().bloqueados.includes(login)) return nombre + " ya llenó su cupo de canciones por hoy.";
+    if (conTienda) {
+      const er = estadoReceptor();
+      if (er === "espera") return "Pestaña en espera (hay otro receptor activo).";
+      if (er !== "activo") return "Tienda en pausa (receptor sin latido).";
+      if (revisar || !tienda.disponible()) return "Tienda en pausa o sin conexión.";
+    }
+    return "";
+  }
+  async function peticionChat(nombre, login, texto, esDueno, pedido) {
+    texto = (texto || "").trim();
+    if (!texto) return rechazo(nombre + ": usa " + CONFIG.COMANDO + " con una liga de YouTube o el nombre de la canción.");
+    const impedimento = permiso(nombre, login, esDueno);
+    if (impedimento) return rechazo(impedimento);
+    let vid = extraerVideoId(texto);
+    if (!vid) {
+      if (!puedeBuscar()) return rechazo(nombre + ": por ahora solo se aceptan ligas de YouTube.");
+      try { vid = await buscarVideo(texto); }
+      catch (e) { console.warn(e); return rechazo(nombre + ": la búsqueda de YouTube no está disponible ahora. Manda una liga."); }
+      if (!vid) return rechazo(nombre + ': no encontré "' + texto + '" en YouTube.');
+    }
+    const repetida = () => yaEstaPedida(vid) || reservas.has(vid);
+    if (repetida()) return rechazo(nombre + ": esa canción ya está en la lista.");
+    const info = await obtenerInfo(vid);
+    if (info.error) return rechazo(nombre + (info.error === "bloqueado" ? ": ese video no se puede reproducir fuera de YouTube." : ": no encontré ese video."));
+    const max = CONFIG.DURACION_MAXIMA_MIN * 60;
+    if (!esDueno && max && info.duracion > max) return rechazo(nombre + ": la canción dura más de " + CONFIG.DURACION_MAXIMA_MIN + " min.");
+    if (repetida()) return rechazo(nombre + ": esa canción ya está en la lista.");
+    const item = crearItem({ videoId: vid, ...info }, esDueno ? "yo" : "chat", { pedidoPor: nombre, login, prioridad: esDueno });
+
+    if (conTienda) {
+      // v1.4: oEmbed puede dar título sin confirmar duración ni reproducción.
+      if (info.reproducible !== true || !Number.isFinite(info.duracion) || info.duracion <= 0)
+        return rechazo("No pude comprobar la duración o la reproducción.");
+      const cambio = permiso(nombre, login, false);
+      if (cambio) return rechazo(cambio);
+      reservas.add(vid);
+      try {
+        const r = await tienda.pedir(pedido, vid, item.titulo);
+        if (!r || r.id !== pedido.id || r.usuario !== pedido.usuario || r.stream !== pedido.stream || r.videoId !== vid)
+          throw Error("Respuesta ajena");
+        if (r.nuevo !== true || r.estado !== "Pendiente") {
+          if (r.estado === "SinSaldo") return rechazo(nombre + ": saldo insuficiente.");
+          if (r.estado === "Pausada") return rechazo("Tienda en pausa.");
+          throw Error("Pedido sin conciliar");
+        }
+        if (yaEstaPedida(vid) || !Number.isSafeInteger(r.precio) || r.precio < 0 || r.cambio !== -r.precio) throw Error("Revisar entrega");
+        item.msgId = r.id;
+        item.pedido = { id: r.id, msgId: r.id, usuario: r.usuario, stream: r.stream, precio: r.precio };
+      } catch {
+        revisar = true;
+        return rechazo("Revisar pedido " + pedido.id + ". Tienda detenida.");
+      } finally { reservas.delete(vid); }
+    }
+    quitarDelRelleno(vid);
+    if (esDueno) insertarSiguiente(item);
+    else { insertarPeticion(item); estado().usuarios[login] = nombre; }
+    if (!estado().actual) siguiente("Fin"); else guardar();
+    aviso(nombre + ' agregó "' + item.titulo + '"', "ok", true);
+    return { ok: true, item };
+  }
+
+  // v1.5: mensaje del bot ya identificado. Si esta pestaña no es el receptor activo, no procesa ni anota el mensaje.
+  async function recibir(p) {
+    if (!conTienda || !p || ![p.id, p.usuario, p.stream, p.login, p.nombre].every(x => typeof x === "string" && x.trim()) ||
+        p.stream !== tienda.stream || typeof p.mensaje !== "string") return { ok: false, motivo: "Origen o ID inválido." };
+    const er = estadoReceptor();
+    if (er === "espera") return { ok: false, motivo: "Pestaña en espera (hay otro receptor activo).", enEspera: true };
+    if (er !== "activo") return { ok: false, motivo: "Tienda en pausa (receptor sin latido).", pausado: true };
+    const [comando, ...partes] = p.mensaje.trim().split(/\s+/);
+    if (comando.toLowerCase() !== CONFIG.COMANDO.toLowerCase()) return { ok: false, motivo: "Usa " + CONFIG.COMANDO + "." };
+    if (mensajes.has(p.id)) {
+      const anterior = mensajes.get(p.id);
+      return { ok: false, motivo: anterior.usuario !== p.usuario ? "ID ajeno." : "Mensaje repetido · " + anterior.estado };
+    }
+    const registro = { usuario: p.usuario, estado: "En trámite" };
+    mensajes.set(p.id, registro);
+    if (ocupados.has(p.usuario)) return rechazo(registro.estado = "Ya tienes una petición en trámite.");
+    ocupados.add(p.usuario);
+    try {
+      const r = await peticionChat(p.nombre, p.login.toLowerCase(), partes.join(" "), false, p);
+      registro.estado = r.ok ? "Pendiente" : r.motivo;
+      return r;
+    } catch {
+      revisar = true;
+      return rechazo(registro.estado = "Revisar petición. Tienda detenida.");
+    } finally { ocupados.delete(p.usuario); }
+  }
+  // v1.5: reflejar el primer cierre confirmado al repetir un mensaje ya entregado.
+  function confirmarCierre(r) {
+    if (!conTienda || !r || !r.id) return;
+    if (["Finalizada", "Saltada", "Fallida"].includes(r.estado)) cierresEnviados.add(r.id);
+    const m = mensajes.get(r.id);
+    if (m && m.usuario === r.usuario && r.stream === tienda.stream &&
+        m.estado === "Pendiente" && ["Finalizada", "Saltada", "Fallida"].includes(r.estado))
+      m.estado = r.estado;
+  }
+  // v1.5: reporta Fin, Salto o Fallo una sola vez por msgId, evitando devoluciones duplicadas por eventos tardíos.
+  async function reportarCierre(item, motivo) {
+    if (!conTienda || !item || !item.pedido) return { ok: false, omitido: true };
+    if (!["Fin", "Salto", "Fallo"].includes(motivo)) return { ok: false, motivo: "Motivo inválido." };
+    const msgId = item.pedido.id || item.msgId;
+    if (!msgId || cierresEnviados.has(msgId)) return { ok: false, duplicado: true };
+    cierresEnviados.add(msgId);
+    if (typeof tienda.cerrar !== "function") return { ok: true, local: true, msgId, motivo };
+    try {
+      const r = await tienda.cerrar(item.pedido, motivo, item);
+      if (r) confirmarCierre(r);
+      return { ok: true, resultado: r, msgId, motivo };
+    } catch (err) {
+      cierresEnviados.delete(msgId);
+      revisar = true;
+      return { ok: false, error: err };
+    }
+  }
+  // v1.5: guardia contra errores tardíos o repetidos de YouTube (solo avanza si la misma pista sigue sonando).
+  function cancelarErrorYT() {
+    if (errorTimer !== null) { clearTimeout(errorTimer); errorTimer = null; }
+    errorPistaId = null;
+  }
+  function programarErrorYT(item, alFallar, esperaMs = RECEPTOR.ERROR_YT_MS) {
+    if (!item) return false;
+    const msgId = item.pedido?.id || item.msgId || "";
+    if (msgId && cierresEnviados.has(msgId)) return false;
+    if (errorTimer !== null && errorPistaId === item.id) return false;
+    cancelarErrorYT();
+    errorPistaId = item.id;
+    errorTimer = setTimeout(() => {
+      const sigueIgual = errorPistaId === item.id && estado().actual && estado().actual.id === item.id;
+      const yaCerrada = msgId && cierresEnviados.has(msgId);
+      errorTimer = null;
+      errorPistaId = null;
+      if (!sigueIgual || yaCerrada) return;
+      alFallar(item);
+    }, esperaMs);
+    return true;
+  }
+  // v1.5: revisa exceso de duración una sola vez por pista y avisa fase Sonando si aplica.
+  function alEmpezarPista(item, duracionSeg) {
+    if (!item) return { nueva: false, excedida: false };
+    if (pistasIniciadas.has(item.id)) return { nueva: false, excedida: false };
+    pistasIniciadas.add(item.id);
+    const max = CONFIG.DURACION_MAXIMA_MIN * 60;
+    const excedida = !!(max && item.origen === "chat" && Number.isFinite(duracionSeg) && duracionSeg > max);
+    if (!excedida && conTienda && item.pedido && typeof tienda.alSonar === "function") {
+      try { tienda.alSonar(item.pedido, item); } catch {}
+    }
+    return { nueva: true, excedida };
+  }
+  // v1.5: reconstruye deduplicación al recuperar cola guardada en localStorage tras reiniciar Firefox.
+  function rehidratar(streamObjetivo = conTienda ? tienda.stream : "") {
+    const lista = [estado().actual, ...estado().cola].filter(Boolean);
+    let recuperados = 0;
+    for (const item of lista) {
+      if (!item.pedido) continue;
+      const msgId = item.pedido.id || item.msgId;
+      if (!msgId) continue;
+      item.msgId = msgId;
+      item.pedido.id = msgId;
+      item.pedido.msgId = msgId;
+      if (streamObjetivo && item.pedido.stream && item.pedido.stream !== streamObjetivo) continue;
+      if (!mensajes.has(msgId)) {
+        mensajes.set(msgId, { usuario: item.pedido.usuario, estado: "Pendiente" });
+        recuperados++;
+      }
+    }
+    return recuperados;
+  }
+  // v1.5: arma { stream, actual, cola, todos } para conciliar pedidos faltantes y sobrantes con el motor.
+  function listaConciliacion() {
+    const a = estado().actual;
+    const actual = a && a.pedido ? (a.pedido.id || a.msgId || null) : null;
+    const cola = estado().cola
+      .map((c) => (c && c.pedido ? (c.pedido.id || c.msgId || null) : null))
+      .filter(Boolean);
+    const todos = actual ? [actual, ...cola] : [...cola];
+    return { stream: (conTienda ? tienda.stream : estado().stream) || "", actual, cola, todos };
+  }
+  async function conciliarAhora() {
+    if (!conTienda || typeof tienda.conciliar !== "function") return null;
+    rehidratar(tienda.stream);
+    return tienda.conciliar(listaConciliacion());
+  }
+  return {
+    extraerVideoId, crearItem, insertarSiguiente, insertarPeticion, leerLinea, recibir, confirmarCierre,
+    reportarCierre, programarErrorYT, cancelarErrorYT, alEmpezarPista,
+    rehidratar, listaConciliacion, conciliarAhora,
+    usarIRC: !conTienda,
+  };
+}
+</script>
 <script>
 /* La configuración vive en config.js (así este archivo se puede actualizar sin perderla) */
 const CONFIG = Object.assign({
@@ -323,7 +812,7 @@ function iniciarPanel() {
   // ---------- Estructura ----------
   document.getElementById("app").innerHTML = `
     <header class="barra">
-      <h1>ZONAL · SONG <small>v1.3</small></h1>
+      <h1>ZONAL · SONG <small>v1.5</small></h1>
       <span class="estado cuenta" id="cuenta" style="display:none"><img id="cuentaFoto" alt=""><span id="cuentaNombre"></span></span>
       <span class="estado"><span class="punto" id="puntoGoogle"></span><span id="txtGoogle">Me gusta sin cargar</span></span>
       <span class="estado"><span class="punto" id="puntoChat"></span><span id="txtChat">Chat sin conectar</span></span>
@@ -446,7 +935,8 @@ function iniciarPanel() {
   // ---------- Guardar, dibujar y avisar al overlay ----------
   function guardar() {
     try { localStorage.setItem("zonalSong", JSON.stringify({ t: Date.now(), estado })); } catch {} // v1.1: antes sessionStorage
-    dibujar();
+    ruta.rehidratar(); // v1.5: reconstruye msgId recuperados de localStorage
+  dibujar();
     emitir();
     publicar();
   }
@@ -456,22 +946,6 @@ function iniciarPanel() {
   canal.onmessage = (e) => { if (e.data && e.data.tipo === "pedir") emitir(); };
 
   // ---------- Utilidades de videos ----------
-  function extraerVideoId(texto) {
-    if (!texto) return null;
-    texto = texto.trim().split(/\s+/)[0];
-    const valida = (id) => (/^[\w-]{11}$/.test(id || "") ? id : null);
-    if (!/[./]/.test(texto)) return null;
-    let u;
-    try { u = new URL(/^https?:\/\//i.test(texto) ? texto : "https://" + texto); } catch { return null; }
-    const host = u.hostname.replace(/^(www\.|m\.)/, "");
-    if (host === "youtu.be") return valida(u.pathname.slice(1, 12));
-    if (host === "youtube.com" || host === "music.youtube.com") {
-      if (u.searchParams.get("v")) return valida(u.searchParams.get("v"));
-      const m = u.pathname.match(/^\/(shorts|embed|live|v)\/([\w-]{11})/);
-      if (m) return m[2];
-    }
-    return null;
-  }
   function isoASegundos(d) {
     const m = (d || "").match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
     return m ? (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0;
@@ -594,7 +1068,8 @@ function iniciarPanel() {
         const v = d.items && d.items[0];
         if (!v) return { error: "noexiste" };
         if (v.status && v.status.embeddable === false) return { error: "bloqueado" };
-        return { titulo: v.snippet.title, canal: v.snippet.channelTitle, duracion: isoASegundos(v.contentDetails.duration) };
+        return { titulo: v.snippet.title, canal: v.snippet.channelTitle, duracion: isoASegundos(v.contentDetails.duration),
+          reproducible: v.status && v.status.embeddable === true }; // v1.4: para Tienda solo con verificación explícita
       } catch {}
     }
     try {
@@ -611,33 +1086,158 @@ function iniciarPanel() {
     return { titulo: "Video " + videoId, canal: "", sinTitulo: true };
   }
 
-  function crearItem(info, origen, extra = {}) {
-    return {
-      id: nuevoId(), videoId: info.videoId, titulo: info.titulo, canal: info.canal || "",
-      duracion: info.duracion || 0, origen, prioridad: !!extra.prioridad,
-      pedidoPor: extra.pedidoPor || "", login: extra.login || "", sinTitulo: !!info.sinTitulo,
+  // v1.6 (J5.2d-2): tiempos del puente postMessage con el Centro de Control Zonal (?tienda=1).
+  const TIENDA_BRIDGE = { ESPERA_PEDIR_MS: 12000 };
+  const paramsPanel = new URLSearchParams(location.search);
+  const modoTienda = paramsPanel.get("tienda") === "1" && window.parent && window.parent !== window;
+  const pedidosEnEspera = new Map();
+  const pedidosConsultados = new Set();
+  let receptorTienda = null;
+  let tiendaBridge = null;
+
+  function avisarPadreTienda(msg) {
+    if (!modoTienda) return;
+    try { window.parent.postMessage(msg, "*"); } catch {}
+  }
+
+  function actualizarIndicadorTienda(est) {
+    if (!modoTienda) return;
+    if (est === "activo") indicador("Chat", "Tienda del Zonalverso · receptor activo", "ok");
+    else if (est === "espera") indicador("Chat", "Tienda en espera (otra pestaña activa)", "");
+    else indicador("Chat", "Tienda en pausa (receptor sin latido)", "error");
+  }
+
+  if (modoTienda) {
+    receptorTienda = crearReceptorUnico({
+      alCambio: (nuevo, info) => {
+        actualizarIndicadorTienda(nuevo);
+        const rid = (info && info.id) || (receptorTienda && receptorTienda.id) || "";
+        avisarPadreTienda({ tipo: "zonalTiendaReceptor", receptorId: rid, estado: nuevo });
+        if (nuevo === "activo" && tiendaBridge && tiendaBridge.stream && typeof ruta !== "undefined") {
+          ruta.conciliarAhora();
+        }
+      },
+      alLatido: () => {
+        if (tiendaBridge && typeof ruta !== "undefined") ruta.conciliarAhora();
+      },
+    });
+    tiendaBridge = {
+      stream: "",
+      receptor: receptorTienda,
+      pedir: (pedido, videoId, titulo) => new Promise((resolve, reject) => {
+        pedidosConsultados.add(pedido.id);
+        const timer = setTimeout(() => {
+          pedidosEnEspera.delete(pedido.id);
+          reject(new Error("Tiempo agotado esperando respuesta de Streamer.bot"));
+        }, TIENDA_BRIDGE.ESPERA_PEDIR_MS);
+        pedidosEnEspera.set(pedido.id, { resolve, reject, timer });
+        avisarPadreTienda({
+          tipo: "zonalTiendaPedir",
+          stream: tiendaBridge.stream || pedido.stream,
+          msgId: pedido.id,
+          userId: pedido.usuario,
+          usuario: pedido.nombre,
+          videoId,
+          titulo: titulo || "",
+        });
+      }),
+      cerrar: (pedido, motivo) => {
+        avisarPadreTienda({ tipo: "zonalTiendaCerrar", msgId: pedido.id, motivo });
+        return Promise.resolve({ id: pedido.id, usuario: pedido.usuario, stream: pedido.stream, estado: motivo === "Fin" ? "Finalizada" : motivo === "Salto" ? "Saltada" : "Fallida" });
+      },
+      alSonar: (pedido) => {
+        avisarPadreTienda({ tipo: "zonalTiendaFase", msgId: pedido.id, fase: "Sonando" });
+      },
+      conciliar: (lista) => {
+        avisarPadreTienda({
+          tipo: "zonalTiendaConciliar",
+          receptorId: receptorTienda.id,
+          estado: receptorTienda.estado(),
+          stream: lista.stream,
+          actual: lista.actual,
+          cola: lista.todos,
+        });
+        return Promise.resolve(lista);
+      },
     };
   }
 
-  // ---------- Reglas de la lista ----------
-  // Tus canciones de "Siguiente": justo después de la actual, detrás de otras tuyas de "Siguiente"
-  function insertarSiguiente(item) {
-    let i = 0;
-    while (i < estado.cola.length && estado.cola[i].prioridad) i++;
-    estado.cola.splice(i, 0, item);
-  }
-  // Peticiones del chat: después de la última canción que no sea relleno
-  function insertarPeticion(item) {
-    let ultima = -1;
-    estado.cola.forEach((c, i) => { if (c.origen !== "relleno") ultima = i; });
-    estado.cola.splice(ultima + 1, 0, item);
-  }
-  function quitarDelRelleno(videoId) {
-    estado.cola = estado.cola.filter((c) => !(c.origen === "relleno" && c.videoId === videoId));
-  }
-  function yaEstaPedida(videoId) {
-    return (estado.actual && estado.actual.videoId === videoId) ||
-      estado.cola.some((c) => c.origen !== "relleno" && c.videoId === videoId);
+  // v1.6: con ?tienda=1 dentro del CCZ usa tiendaBridge (IRC apagado); sin ?tienda=1 sigue modo IRC habitual.
+  const ruta = crearRutaMusical({ estado: () => estado, CONFIG, nuevoId, puedeBuscar,
+    buscarVideo, obtenerInfo, aviso, siguiente, guardar, tienda: tiendaBridge });
+  const { extraerVideoId, crearItem, insertarSiguiente, insertarPeticion, leerLinea } = ruta;
+
+  if (modoTienda) {
+    window.addEventListener("message", async (ev) => {
+      if (ev.source !== window.parent || !ev.data || typeof ev.data !== "object") return;
+      const d = ev.data;
+      if (d.tipo === "zonalTiendaEstado") {
+        const cambioStream = typeof d.stream === "string" && d.stream && d.stream !== tiendaBridge.stream;
+        if (typeof d.stream === "string" && d.stream) tiendaBridge.stream = d.stream;
+        if (cambioStream) ruta.rehidratar(tiendaBridge.stream);
+        if (receptorTienda.esActivo()) ruta.conciliarAhora();
+        return;
+      }
+      if (d.tipo === "zonalTiendaTomarControl") {
+        receptorTienda.reclamar(true);
+        return;
+      }
+      if (d.tipo === "zonalTiendaRespuestaPedir") {
+        const esp = pedidosEnEspera.get(d.id);
+        if (!esp) return;
+        clearTimeout(esp.timer);
+        pedidosEnEspera.delete(d.id);
+        esp.resolve(d);
+        return;
+      }
+      if (d.tipo === "zonalTiendaReencolar") {
+        if (!receptorTienda.esActivo() || !d.msgId || !d.videoId) return;
+        const yaEnCola = (estado.actual && estado.actual.msgId === d.msgId) || estado.cola.some((c) => c.msgId === d.msgId);
+        if (yaEnCola) {
+          avisarPadreTienda({ tipo: "zonalTiendaFase", msgId: d.msgId, fase: estado.actual && estado.actual.msgId === d.msgId ? "Sonando" : "EnCola" });
+          return;
+        }
+        const item = crearItem({ videoId: d.videoId, titulo: d.titulo || ("Video " + d.videoId), canal: "" }, "chat", {
+          pedidoPor: d.usuario || d.userId,
+          login: String(d.usuario || d.userId || "").toLowerCase(),
+        });
+        item.msgId = d.msgId;
+        item.pedido = { id: d.msgId, msgId: d.msgId, usuario: d.userId, stream: d.stream || tiendaBridge.stream, precio: Number(d.precio) || 0 };
+        insertarPeticion(item);
+        ruta.rehidratar(tiendaBridge.stream);
+        if (!estado.actual) siguiente("Fin"); else guardar();
+        avisarPadreTienda({ tipo: "zonalTiendaFase", msgId: d.msgId, fase: estado.actual && estado.actual.msgId === d.msgId ? "Sonando" : "EnCola" });
+        aviso(`Reencolada "${item.titulo}" (${item.pedidoPor})`, "ok", true);
+        return;
+      }
+      if (d.tipo === "zonalTiendaValidar") {
+        if (!d.msgId || !d.userId) return;
+        if (typeof d.stream === "string" && d.stream) tiendaBridge.stream = d.stream;
+        pedidosConsultados.delete(d.msgId);
+        const nombre = String(d.usuario || d.userId);
+        const r = await ruta.recibir({
+          id: String(d.msgId),
+          usuario: String(d.userId),
+          stream: String(d.stream || tiendaBridge.stream),
+          login: nombre.toLowerCase(),
+          nombre,
+          mensaje: CONFIG.COMANDO + " " + String(d.texto || ""),
+        });
+        if (r && r.ok) {
+          const fase = estado.actual && estado.actual.msgId === d.msgId ? "Sonando" : "EnCola";
+          avisarPadreTienda({ tipo: "zonalTiendaFase", msgId: d.msgId, fase });
+        } else if (!pedidosConsultados.has(d.msgId) && !(r && r.enEspera)) {
+          avisarPadreTienda({
+            tipo: "zonalTiendaRechazo",
+            msgId: d.msgId,
+            userId: d.userId,
+            usuario: nombre,
+            motivo: r && r.pausado ? "Pausado" : "Musical",
+            mensaje: (r && r.motivo) || "no pude agregar esa canción.",
+          });
+        }
+      }
+    });
   }
   function agregarRelleno(n) {
     if (!meGusta.length) return;
@@ -656,12 +1256,18 @@ function iniciarPanel() {
 
   // ---------- Reproducción ----------
   function reproducir(item) {
+    ruta.cancelarErrorYT(); // v1.5: cancela cualquier fallo pendiente de la pista anterior
     estado.actual = item;
     if (playerListo) player.loadVideoById(item.videoId);
     guardar();
     letraAutomatica();
   }
-  function siguiente() {
+  // v1.5: captura el pedido saliente antes de cambiar de canción y reporta Fin, Salto o Fallo.
+  function siguiente(motivo = "Fin") {
+    ruta.cancelarErrorYT();
+    const motivoLimpio = ["Fin", "Salto", "Fallo"].includes(motivo) ? motivo : "Fin";
+    const saliente = estado.actual;
+    if (saliente && saliente.pedido) ruta.reportarCierre(saliente, motivoLimpio);
     if (!estado.cola.some((c) => c.origen === "relleno")) agregarRelleno(CONFIG.RELLENO_CANTIDAD);
     const prox = estado.cola.shift();
     if (!prox) {
@@ -673,6 +1279,10 @@ function iniciarPanel() {
     reproducir(prox);
   }
   function ponerYa(item) {
+    ruta.cancelarErrorYT();
+    // v1.5: si reemplaza una canción pagada que estaba sonando, reporta Salto para devolver importe y turno.
+    const saliente = estado.actual;
+    if (saliente && saliente.id !== item.id && saliente.pedido) ruta.reportarCierre(saliente, "Salto");
     estado.cola = estado.cola.filter((c) => c.id !== item.id && !(c.origen === "relleno" && c.videoId === item.videoId));
     reproducir(item);
   }
@@ -687,14 +1297,15 @@ function iniciarPanel() {
           if (estado.actual) player.cueVideoById(estado.actual.videoId);
         },
         onStateChange: (e) => {
-          if (e.data === YT.PlayerState.ENDED) siguiente();
+          if (e.data === YT.PlayerState.ENDED) siguiente("Fin"); // v1.5
           $("btnPlay").textContent = e.data === YT.PlayerState.PLAYING ? "Pausa" : "Reproducir";
           if (e.data === YT.PlayerState.PLAYING && estado.actual) alEmpezar();
         },
         onError: (e) => {
-          const t = estado.actual ? estado.actual.titulo : "la canción";
+          const fallida = estado.actual; // v1.5: avanza una sola vez y solo si sigue siendo la misma pista
+          const t = fallida ? fallida.titulo : "la canción";
           aviso(`"${t}" no se puede reproducir aquí (error ${e.data}). Pasé a la siguiente.`, "error");
-          setTimeout(siguiente, 800);
+          ruta.programarErrorYT(fallida, () => siguiente("Fallo"));
         },
       },
     });
@@ -706,11 +1317,11 @@ function iniciarPanel() {
       a.titulo = datos.title; a.canal = datos.author || ""; a.sinTitulo = false; guardar();
       letraAutomatica();
     }
-    const max = CONFIG.DURACION_MAXIMA_MIN * 60;
     const dur = player.getDuration ? player.getDuration() : 0;
-    if (max && a.origen === "chat" && dur > max) {
+    const inicio = ruta.alEmpezarPista(a, dur); // v1.5: revisa exceso una sola vez y reporta Fallo
+    if (inicio.excedida) {
       aviso(`La canción de ${a.pedidoPor} dura más de ${CONFIG.DURACION_MAXIMA_MIN} min. Pasé a la siguiente.`, "error", true);
-      siguiente();
+      siguiente("Fallo");
     }
   }
   setInterval(() => {
@@ -872,7 +1483,8 @@ function iniciarPanel() {
       guardarMeGustaCache(); // v1.1
     }
     aviso(`♥ "${item.titulo}" ya está en tus Me gusta.`);
-    dibujar();
+    ruta.rehidratar(); // v1.5: reconstruye msgId recuperados de localStorage
+  dibujar();
   }
 
   // v1.1: con "conocidos" solo trae las nuevas: se detiene al encontrar 5 seguidas que ya tenías guardadas
@@ -1308,56 +1920,6 @@ function iniciarPanel() {
     };
     ws.onclose = () => { indicador("Chat", "Chat desconectado, reintentando…", "error"); setTimeout(conectarChat, 5000); };
   }
-  function leerLinea(linea) {
-    const tags = {};
-    let resto = linea;
-    if (linea[0] === "@") {
-      const i = linea.indexOf(" ");
-      linea.slice(1, i).split(";").forEach((p) => { const j = p.indexOf("="); tags[p.slice(0, j)] = p.slice(j + 1); });
-      resto = linea.slice(i + 1);
-    }
-    const m = resto.match(/^:(\w+)!\S+ PRIVMSG #\S+ :(.*)$/);
-    if (!m) return;
-    const login = m[1].toLowerCase();
-    const mensaje = m[2].trim();
-    const partes = mensaje.split(/\s+/);
-    if (partes[0].toLowerCase() !== CONFIG.COMANDO.toLowerCase()) return;
-    const nombre = tags["display-name"] || login;
-    const esDueno = (tags.badges || "").includes("broadcaster/");
-    peticionChat(nombre, login, partes.slice(1).join(" "), esDueno);
-  }
-
-  async function peticionChat(nombre, login, texto, esDueno) {
-    texto = (texto || "").trim();
-    if (!texto) { aviso(`${nombre}: usa ${CONFIG.COMANDO} con una liga de YouTube o el nombre de la canción.`, "error", true); return; }
-    if (!esDueno) {
-      if (!estado.abiertas) { aviso(`${nombre}: las peticiones están cerradas por ahora.`, "error", true); return; }
-      if (estado.bloqueados.includes(login)) { aviso(`${nombre} ya llenó su cupo de canciones por hoy.`, "error", true); return; }
-    }
-    let vid = extraerVideoId(texto);
-    if (!vid) {
-      if (!puedeBuscar()) { aviso(`${nombre}: por ahora solo se aceptan ligas de YouTube.`, "error", true); return; }
-      try { vid = await buscarVideo(texto); }
-      catch (e) { aviso(`${nombre}: la búsqueda de YouTube no está disponible ahora. Manda una liga.`, "error", true); console.warn(e); return; }
-      if (!vid) { aviso(`${nombre}: no encontré "${texto}" en YouTube.`, "error", true); return; }
-    }
-    if (yaEstaPedida(vid)) { aviso(`${nombre}: esa canción ya está en la lista.`, "error", true); return; }
-    const info = await obtenerInfo(vid);
-    if (info.error) {
-      aviso(`${nombre}: ${info.error === "bloqueado" ? "ese video no se puede reproducir fuera de YouTube." : "no encontré ese video."}`, "error", true);
-      return;
-    }
-    const max = CONFIG.DURACION_MAXIMA_MIN * 60;
-    if (!esDueno && max && info.duracion > max) { aviso(`${nombre}: la canción dura más de ${CONFIG.DURACION_MAXIMA_MIN} min.`, "error", true); return; }
-    if (yaEstaPedida(vid)) return;
-    quitarDelRelleno(vid);
-    const item = crearItem({ videoId: vid, ...info }, esDueno ? "yo" : "chat", { pedidoPor: nombre, login, prioridad: esDueno });
-    if (esDueno) insertarSiguiente(item);
-    else { insertarPeticion(item); estado.usuarios[login] = nombre; }
-    aviso(`${nombre} agregó "${item.titulo}"`, "ok", true);
-    if (!estado.actual) siguiente(); else guardar();
-  }
-
   // ---------- Tus canciones ----------
   async function agregarManual(modo) {
     const texto = $("ligaManual").value.trim();
@@ -1478,7 +2040,7 @@ function iniciarPanel() {
     aviso(`Relleno nuevo: ${nuevas} canciones que no estaban en la selección anterior.`);
     if (!estado.actual) siguiente(); else guardar();
   };
-  $("btnSaltar").onclick = siguiente;
+  $("btnSaltar").onclick = () => siguiente("Salto"); // v1.5: no pasar el evento de clic como motivo
   $("btnGusta").onclick = () => darMeGusta(estado.actual);
   $("ordenRelleno").value = ordenRelleno;
   $("ordenRelleno").onchange = (e) => {
@@ -1559,10 +2121,14 @@ function iniciarPanel() {
   $("btnOverlay").onclick = () => window.open(location.pathname + "?overlay", "zonalOverlay", "width=520,height=560");
   $("btnReiniciar").onclick = () => {
     if (!confirm("¿Vaciar la lista, los usuarios y los bloqueos? La canción actual se detiene.")) return;
+    // v1.5: si había pedidos de tienda vivos, reporta Salto antes de vaciar.
+    ruta.cancelarErrorYT();
+    if (estado.actual && estado.actual.pedido) ruta.reportarCierre(estado.actual, "Salto");
+    for (const c of estado.cola) if (c.pedido) ruta.reportarCierre(c, "Salto");
     estado = { actual: null, cola: [], bloqueados: [], usuarios: {}, abiertas: true };
     bolsa = armarBolsa(meGusta); bolsaIdx = 0;
     agregarRelleno(CONFIG.RELLENO_CANTIDAD);
-    siguiente();
+    siguiente("Fin");
   };
   $("abiertas").onchange = (e) => { estado.abiertas = e.target.checked; guardar(); };
   $("buscar").oninput = dibujarMeGusta;
@@ -1585,7 +2151,11 @@ function iniciarPanel() {
     if (accion === "ya") ponerYa(estado.cola[i]);
     if (accion === "gusta") darMeGusta(estado.cola[i]);
     if (accion === "subir") { const [c] = estado.cola.splice(i, 1); estado.cola.unshift(c); guardar(); }
-    if (accion === "quitar") { estado.cola.splice(i, 1); guardar(); }
+    if (accion === "quitar") {
+      const [quitada] = estado.cola.splice(i, 1);
+      if (quitada && quitada.pedido) ruta.reportarCierre(quitada, "Salto"); // v1.5: quitar de cola devuelve ZP y turno
+      guardar();
+    }
   };
 
   $("listaGusta").onclick = (e) => {
@@ -1607,7 +2177,9 @@ function iniciarPanel() {
       guardar();
     }
     if (accion === "quitarTodas") {
+      const quitadas = estado.cola.filter((c) => c.origen === "chat" && c.login === login);
       estado.cola = estado.cola.filter((c) => !(c.origen === "chat" && c.login === login));
+      for (const c of quitadas) if (c.pedido) ruta.reportarCierre(c, "Salto"); // v1.5: devuelve ZP y turnos quitados
       guardar();
     }
   };
@@ -1642,10 +2214,16 @@ function iniciarPanel() {
     tokenDelAyudante().then((ok) => { if (ok) alConectarAyudante(); else if (estadoAyudante === "error") indicador("Google", "El ayudante no respondió: da clic en Conectar", "error"); });
   }
 
+  ruta.rehidratar(); // v1.5: reconstruye msgId recuperados de localStorage
   dibujar();
   if (!window.ZONAL_CONFIG) aviso("No encontré config.js. Súbelo a GitHub junto a index.html.", "error");
   letraAutomatica();
-  conectarChat();
+  if (ruta.usarIRC) {
+    conectarChat();
+  } else if (modoTienda) {
+    actualizarIndicadorTienda(receptorTienda.estado());
+    avisarPadreTienda({ tipo: "zonalTiendaListo", receptorId: receptorTienda.id, estado: receptorTienda.estado() });
+  }
 }
 
 /* =========================================================
