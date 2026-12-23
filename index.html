@@ -3,10 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Zonal Song v1.6</title>
+<title>Zonal Song v1.7</title>
 <!-- v1.6 (J5.2d-2): modo ?tienda=1 dentro del CCZ (IRC apagado, receptor único + latido 10 s y puente postMessage zonalTienda* con window.parent). Sin ?tienda=1 sigue el modo IRC habitual. -->
 <!-- v1.5 (J5.2c-3): msgId por canción, siguiente(motivo), guardia anti-doble-fallo de YouTube, receptor único con latido de 10 s y conciliación al reconectar. El modo normal por IRC sigue igual. -->
 <!-- v1.4: ruta musical compartida con la prueba local de Tienda. La página normal sigue solo por IRC. -->
+<!-- v1.7: acomodo original nuevo, con la letra al centro. -->
 <!-- v1.3.1: guarda bien el acomodo de los módulos en Firefox/CCZ (no pisa con ceros al cambiar de pestaña y respalda en el Centro de Control). v1.3: inicio automático con Cloudflare Worker. v1.2: estilo Centro de Control. -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -812,7 +813,7 @@ function iniciarPanel() {
   // ---------- Estructura ----------
   document.getElementById("app").innerHTML = `
     <header class="barra">
-      <h1>ZONAL · SONG <small>v1.6</small></h1>
+      <h1>ZONAL · SONG <small>v1.7</small></h1>
       <span class="estado cuenta" id="cuenta" style="display:none"><img id="cuentaFoto" alt=""><span id="cuentaNombre"></span></span>
       <span class="estado"><span class="punto" id="puntoGoogle"></span><span id="txtGoogle">Me gusta sin cargar</span></span>
       <span class="estado"><span class="punto" id="puntoChat"></span><span id="txtChat">Chat sin conectar</span></span>
@@ -1720,16 +1721,23 @@ function iniciarPanel() {
   const ventanas = [...document.querySelectorAll(".ventana")];
   let zTope = 10;
 
+  // v1.7: letra al centro; Sonando y Agregar a la izquierda; Lista y Me gusta a la derecha
+  const COLUMNAS = { izq: 0.24, izqMin: 320, izqMax: 380, der: 0.28, derMin: 340, derMax: 560, lista: 0.6 };
   function acomodoOriginal() {
     const W = Math.max(escritorio.clientWidth, 1200), H = Math.max(escritorio.clientHeight, 640);
-    const g = 12, c1 = 380, c3 = 380, c4 = 340;
-    const c2 = Math.max(320, W - c1 - c3 - c4 - g * 5);
+    const g = 12, entre = (v, a, b) => Math.round(Math.min(b, Math.max(a, v)));
+    const izq = entre(W * COLUMNAS.izq, COLUMNAS.izqMin, COLUMNAS.izqMax);
+    const der = entre(W * COLUMNAS.der, COLUMNAS.derMin, COLUMNAS.derMax);
+    const centro = W - izq - der - g * 4;
+    const xC = izq + g * 2, xD = xC + centro + g;
+    const hVideo = Math.min(Math.round((izq - 30) * 9 / 16) + 185, H - g * 3 - 200);
+    const hLista = Math.round((H - g * 3) * COLUMNAS.lista);
     return {
-      reproductor: { x: g, y: g, w: c1, h: 470 },
-      agregar: { x: g, y: 470 + g * 2, w: c1, h: Math.max(200, H - 470 - g * 3) },
-      lista: { x: c1 + g * 2, y: g, w: c2, h: H - g * 2 },
-      letras: { x: c1 + c2 + g * 3, y: g, w: c3, h: H - g * 2 },
-      lateral: { x: c1 + c2 + c3 + g * 4, y: g, w: c4, h: H - g * 2 },
+      reproductor: { x: g, y: g, w: izq, h: hVideo },
+      agregar: { x: g, y: hVideo + g * 2, w: izq, h: H - hVideo - g * 3 },
+      letras: { x: xC, y: g, w: centro, h: H - g * 2 },
+      lista: { x: xD, y: g, w: der, h: hLista },
+      lateral: { x: xD, y: hLista + g * 2, w: der, h: H - hLista - g * 3 },
     };
   }
   // v1.3.1: mínimos para no guardar ventanas ocultas (0x0) al cambiar de pestaña en el CCZ
